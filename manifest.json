@@ -1,0 +1,15 @@
+{
+  "version": "1.0.0",
+  "scriptUrl": "st-floating-dock.js",
+  "changelog": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-08",
+      "items": [
+        "新增版本标签与「更新公告」面板，支持在线检查更新、手动热更新与启动静默热补丁，无需重新导入 JSON。",
+        "采用内联 !important 级联隐藏，彻底适配 Living Japan 等使用 all: initial !important 的扩展悬浮窗，并在盒内居中完整显示小鸟图标。",
+        "支持独立 <canvas> 桌宠/Live2D、含 editor 命名按钮、含隐藏输入框的根节点下钻与手动拾取、Shadow DOM 固定宿主继承及带图标 48 字上限。"
+      ]
+    }
+  ]
+}
