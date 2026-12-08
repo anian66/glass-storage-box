@@ -35,10 +35,20 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '1.0.5';
+  const SCRIPT_VERSION = '1.0.6';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '1.0.6',
+      date: '2026-12-08',
+      items: [
+        '引入三层零延迟捕获引擎（参考 ElementGetter / 样式预隐藏架构），彻底解决刷新页面后晚加载扩展收纳慢的问题：',
+        '1) 启动 0ms 注入已知已收纳扩展 ID 的 CSS 预隐藏规则，晚加载扩展一挂载即瞬时隐身无闪烁；',
+        '2) 定向监听 #movingDivs、#sheld 及每个新增扩展独立根容器的异步渲染（绝不监听 #chat 聊天区，零卡顿）；',
+        '3) 新增节点改为增量单节点即时扫描（下一帧 <16ms 内秒收），不再傻等 2.4~6 秒的心跳轮询。',
+      ],
+    },
     {
       version: '1.0.5',
       date: '2026-12-08',
@@ -219,6 +229,36 @@
   }
 
   let state = loadState();
+
+  function updatePreHideStyles() {
+    try {
+      const knownIds = new Set();
+      const allKnown = [...(state.order || []), ...(state.manualSelectors || [])];
+      for (const sig of allKnown) {
+        if (typeof sig !== 'string' || state.ignored.includes(sig)) continue;
+        // 仅提取明确带 #id 且非 Shadow Host 的顶层安全 ID（如 button#living-japan-open / div#st-chatu8-fab）
+        if (sig.startsWith('host#')) continue;
+        const m = sig.match(/#([A-Za-z_][A-Za-z0-9_-]{2,60})$/);
+        if (m && m[1] && !EXCLUDED_IDS.has(m[1])) {
+          knownIds.add(m[1]);
+        }
+      }
+      if (knownIds.size === 0) {
+        if (preHideStyleEl && preHideStyleEl.isConnected) preHideStyleEl.remove();
+        preHideStyleEl = null;
+        return;
+      }
+      if (!preHideStyleEl || !preHideStyleEl.isConnected) {
+        const old = doc.getElementById(PREHIDE_STYLE_ID);
+        if (old) old.remove();
+        preHideStyleEl = doc.createElement('style');
+        preHideStyleEl.id = PREHIDE_STYLE_ID;
+        (doc.head || doc.documentElement).appendChild(preHideStyleEl);
+      }
+      const selectors = Array.from(knownIds).map((id) => `#${id}:not([data-st-dock-open="1"])`).join(',\n');
+      preHideStyleEl.textContent = `${selectors} { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; }`;
+    } catch (_) {}
+  }
 
   function saveState() {
     try {
@@ -504,6 +544,10 @@
   const injectedShadowRoots = new Set();
   const containerObservers = new Map();
   const elementStyleObservers = new Map();
+  const extraObservers = [];
+  const watchedExtRoots = new WeakSet();
+  let preHideStyleEl = null;
+  const PREHIDE_STYLE_ID = 'st-glass-dock-prehide-style';
   let isBatchDocking = false;
 
   let isOpen = false;
@@ -731,6 +775,7 @@
         wkClipPrio: el.style?.getPropertyPriority?.('-webkit-clip-path') || '',
       });
     }
+    el.removeAttribute('data-st-dock-open');
     el.classList.add('st-dock-parked');
     el.setAttribute('data-st-dock-parked', '1');
     try {
@@ -744,6 +789,7 @@
     if (!el || el.nodeType !== 1) return;
     el.classList.remove('st-dock-parked');
     el.removeAttribute('data-st-dock-parked');
+    el.setAttribute('data-st-dock-open', '1');
     try {
       const prev = savedInlineClipMap.get(el);
       savedInlineClipMap.delete(el);
@@ -4117,6 +4163,7 @@
       state.manualSelectors = state.manualSelectors.filter((s) => s !== sig);
       state.order = state.order.filter((s) => s !== sig);
       saveState();
+      updatePreHideStyles();
     }
     updateCounts();
   }
@@ -4869,8 +4916,14 @@
     }
     injectedShadowRoots.clear();
 
+    for (const obs of extraObservers) {
+      try { obs.disconnect(); } catch (_) {}
+    }
+    extraObservers.length = 0;
     if (rootEl && rootEl.isConnected) rootEl.remove();
     if (styleEl && styleEl.isConnected) styleEl.remove();
+    if (preHideStyleEl && preHideStyleEl.isConnected) preHideStyleEl.remove();
+    preHideStyleEl = null;
 
     if (hostWin.__stGlassDockCleanup === cleanup) {
       delete hostWin.__stGlassDockCleanup;
@@ -4894,6 +4947,7 @@
 
   function init() {
     saveState();
+    updatePreHideStyles();
     clearStaleParkedMarkers();
     injectStyles();
     buildUI();
@@ -4966,22 +5020,87 @@
       }
     };
 
-    const onTopMutation = (mutations) => {
-      let needScan = false;
-      for (const m of mutations) {
-        if (m.addedNodes && m.addedNodes.length > 0) {
-          needScan = true;
-          for (const added of m.addedNodes) {
-            tryImmediateRebind(added);
+    // 增量微批队列：仅对刚挂载的节点在下一帧 (<16ms) 做精准检测，不触发整页扫描，秒收晚加载扩展！
+    const pendingNodes = new Set();
+    let pendingRaf = false;
+    const flushPendingNodes = () => {
+      pendingRaf = false;
+      if (isCleanedUp || pendingNodes.size === 0) return;
+      const batch = Array.from(pendingNodes);
+      pendingNodes.clear();
+      const beforeCount = dockedItems.size;
+      isBatchDocking = true;
+      try {
+        for (const node of batch) {
+          if (node && node.isConnected && !isElParked(node)) {
+            inspectContainerElement(node);
           }
         }
+      } catch (_) {
+      } finally {
+        isBatchDocking = false;
+      }
+      if (dockedItems.size !== beforeCount) {
+        saveState();
+        updatePreHideStyles();
+        updateCounts();
+        if (isOpen) flushDirtyIcons();
+      }
+    };
+    const queueIncrementalInspect = (node) => {
+      if (!node || node.nodeType !== 1 || node.id === ROOT_ID) return;
+      if (isHardForbiddenZone(node)) return;
+      pendingNodes.add(node);
+      if (!pendingRaf) {
+        pendingRaf = true;
+        hostWin.requestAnimationFrame(flushPendingNodes);
+      }
+    };
+
+    // 对非聊天区的独立扩展根容器挂载短生命周期监听（20s），精准捕获 React/Vue/异步扩展延迟渲染出的悬浮球
+    const watchExtensionRoot = (rootNode) => {
+      if (!rootNode || rootNode.nodeType !== 1 || rootNode.id === ROOT_ID) return;
+      if (watchedExtRoots.has(rootNode) || isHardForbiddenZone(rootNode)) return;
+      if (rootNode.id === 'sheld' || rootNode.id === 'chat' || rootNode.id === 'movingDivs') return;
+      watchedExtRoots.add(rootNode);
+      try {
+        const obs = new MutationObserver((muts) => {
+          if (isCleanedUp) { obs.disconnect(); return; }
+          for (const m of muts) {
+            if (!m.addedNodes) continue;
+            for (const added of m.addedNodes) {
+              if (!added || added.nodeType !== 1) continue;
+              tryImmediateRebind(added);
+              queueIncrementalInspect(added);
+            }
+          }
+        });
+        obs.observe(rootNode, { childList: true, subtree: true });
+        extraObservers.push(obs);
+        hostWin.setTimeout(() => {
+          try { obs.disconnect(); } catch (_) {}
+        }, 20000);
+      } catch (_) {}
+    };
+
+    const onTopMutation = (mutations) => {
+      let needFallbackScan = false;
+      for (const m of mutations) {
+        if (m.addedNodes && m.addedNodes.length > 0) {
+          for (const added of m.addedNodes) {
+            if (!added || added.nodeType !== 1 || added.id === ROOT_ID) continue;
+            tryImmediateRebind(added);
+            queueIncrementalInspect(added);
+            watchExtensionRoot(added);
+          }
+          needFallbackScan = true;
+        }
         if (m.removedNodes && m.removedNodes.length > 0) {
-          needScan = true;
+          needFallbackScan = true;
         }
       }
-      if (needScan) {
-        // 开屏前 10 秒缩短防抖延迟，加速收纳晚加载脚本
-        scheduleScan(Date.now() - bootTime < 10000 ? 150 : 380);
+      if (needFallbackScan) {
+        scheduleScan(Date.now() - bootTime < 15000 ? 120 : 380);
       }
     };
 
@@ -4990,6 +5109,34 @@
 
     htmlObserver = new MutationObserver(onTopMutation);
     htmlObserver.observe(doc.documentElement, { childList: true, subtree: false });
+
+    // 定向监听 #movingDivs 与 #sheld（绝不深入 #chat），晚加载扩展挂载瞬间即秒收！
+    for (const stContainerId of ['movingDivs', 'sheld']) {
+      const cEl = doc.getElementById(stContainerId);
+      if (cEl) {
+        try {
+          const cObs = new MutationObserver((muts) => {
+            if (isCleanedUp) return;
+            for (const m of muts) {
+              if (!m.addedNodes) continue;
+              for (const added of m.addedNodes) {
+                if (!added || added.nodeType !== 1) continue;
+                if (added.id === 'chat' || added.id === 'form_sheld' || added.id === 'send_form') continue;
+                tryImmediateRebind(added);
+                queueIncrementalInspect(added);
+              }
+            }
+          });
+          cObs.observe(cEl, { childList: true, subtree: false });
+          extraObservers.push(cObs);
+        } catch (_) {}
+      }
+    }
+
+    // 对启动时已存在的非聊天区扩展根容器也挂上异步渲染监听，捕获慢加载扩展后续才插入的悬浮球
+    for (const existingChild of Array.from(doc.body.children || [])) {
+      watchExtensionRoot(existingChild);
+    }
 
     const hadConnectedFrame = Boolean(myFrame && myFrame.isConnected && myFrame.parentNode);
     if (hadConnectedFrame) {
