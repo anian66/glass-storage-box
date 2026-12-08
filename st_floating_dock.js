@@ -35,10 +35,19 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '1.0.2';
+  const SCRIPT_VERSION = '1.0.3';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '1.0.3',
+      date: '2026-12-08',
+      items: [
+        '大幅提速多悬浮窗启动与展开：扫描收纳改为批量更新状态与懒渲染图标（面板未展开时不重复克隆 DOM），并新增已收纳节点 style/class 零延迟防闪烁守护，防止 React/Vue/定时器改写样式导致反复闪烁。',
+        '全面增强 React / Vue / Svelte / Tailwind 等第三方框架插件适配：支持 Tailwind fixed 类与 3 层嵌套根容器自动发现，手动拾取穿透全屏 Portal 遮罩，优化点击事件派发（按设备区分鼠标/触控并确保合成 click 触发）。',
+        '外观美化新增「5×5」图标格子排列，一屏最多展示 25 个悬浮窗图标。',
+      ],
+    },
     {
       version: '1.0.2',
       date: '2026-12-08',
@@ -470,6 +479,8 @@
     '[id*="preset" i]',
     '[id*="editor" i]',
     '[class*="floating" i]',
+    '[class~="fixed"]',
+    '[data-floating]',
   ].join(',');
 
   // 已收纳项：sig -> { sig, el, slotEl, stageEl, labelEl, isIsland, autoPreset, hostId, expandedOpen }
@@ -477,6 +488,8 @@
   const releasedElements = new Map();
   const injectedShadowRoots = new Set();
   const containerObservers = new Map();
+  const elementStyleObservers = new Map();
+  let isBatchDocking = false;
 
   let isOpen = false;
   let isSortMode = false;
@@ -576,7 +589,7 @@
     const strongOpacity = Math.min(0.96, opacity + 0.14);
     const blur = Math.max(2, Math.min(38, Number(ap.blur) || 22));
     const radius = Math.max(10, Math.min(32, Number(ap.radius) || 22));
-    const cols = ap.columns === 4 ? 4 : 3;
+    const cols = [3, 4, 5].includes(Number(ap.columns)) ? Number(ap.columns) : 3;
     const acc = hexToRgb(ap.accentHex || '#8b5e3c');
     const orbShape = ORB_SHAPES.some((s) => s.id === ap.orbShape) ? ap.orbShape : 'squircle';
     const orbScale = Math.max(0.75, Math.min(1.45, Number(ap.orbScale) || 1));
@@ -587,6 +600,7 @@
     const hasIconFrost = iconFrostBlur > 0.05 || iconFrostOpacity > 0.01;
 
     rootEl.setAttribute('data-theme', mode);
+    rootEl.setAttribute('data-cols', String(cols));
     rootEl.setAttribute('data-icon-frost', hasIconFrost ? 'on' : 'off');
     rootEl.style.setProperty('--dock-bg', `rgba(${r}, ${g}, ${b}, ${opacity.toFixed(2)})`);
     rootEl.style.setProperty('--dock-bg-strong', `rgba(${r}, ${g}, ${b}, ${strongOpacity.toFixed(2)})`);
@@ -633,7 +647,32 @@
     renderOrbIcon();
   }
 
+  function watchDockedElementStyle(el) {
+    if (!el || el.nodeType !== 1 || elementStyleObservers.has(el)) return;
+    try {
+      const obs = new MutationObserver(() => {
+        if (isCleanedUp || !el.isConnected) return;
+        const sig = el.dataset?.stDockSig;
+        const item = sig ? dockedItems.get(sig) : null;
+        if (!item || item.el !== el || item.expandedOpen) return;
+        const curClip = el.style?.getPropertyValue?.('clip-path') || '';
+        const curPrio = el.style?.getPropertyPriority?.('clip-path') || '';
+        if (curClip !== 'inset(100%)' || curPrio !== 'important' || el.getAttribute('data-st-dock-parked') !== '1') {
+          el.classList.add('st-dock-parked');
+          el.setAttribute('data-st-dock-parked', '1');
+          try {
+            el.style.setProperty('clip-path', 'inset(100%)', 'important');
+            el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+          } catch (_) {}
+        }
+      });
+      obs.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'data-st-dock-parked'] });
+      elementStyleObservers.set(el, obs);
+    } catch (_) {}
+  }
+
   function watchDockedContainer(el) {
+    watchDockedElementStyle(el);
     const parent = el?.parentNode;
     if (!parent || parent === doc.body || parent === doc.documentElement) return;
     if (containerObservers.has(parent)) return;
@@ -1418,46 +1457,61 @@
     };
   }
 
+  function hasFrameworkClickProps(node) {
+    if (!node) return false;
+    try {
+      const keys = Object.keys(node);
+      if (keys.some((k) => k.startsWith('__reactProps$') || k.startsWith('__reactEventHandlers$') || k.startsWith('__vue') || k === '_vei' || k.startsWith('__svelte'))) {
+        return true;
+      }
+    } catch (_) {}
+    return node.tagName === 'BUTTON' || node.tagName === 'A' || node.getAttribute?.('role') === 'button' || typeof node.onclick === 'function';
+  }
+
   function dispatchTapSequence(target, cx, cy) {
-    const baseOpts = { bubbles: true, cancelable: true, composed: true, view: hostWin, clientX: cx, clientY: cy, button: 0 };
+    const isTouchEnv = ('ontouchstart' in hostWin) || ((hostWin.navigator?.maxTouchPoints || 0) > 0);
+    const pType = isTouchEnv ? 'touch' : 'mouse';
+    const baseOpts = { bubbles: true, cancelable: true, composed: true, view: hostWin, clientX: cx, clientY: cy, button: 0, detail: 1 };
 
     if (typeof hostWin.PointerEvent === 'function') {
       try {
         target.dispatchEvent(new hostWin.PointerEvent('pointerdown', {
-          ...baseOpts, pointerId: 1, pointerType: 'touch', isPrimary: true, buttons: 1,
+          ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 1,
         }));
       } catch (_) {}
     }
 
     let touchHandled = false;
-    const touch = createTouchObj(target, cx, cy);
-    if (touch && typeof hostWin.TouchEvent === 'function') {
-      try {
-        target.dispatchEvent(new hostWin.TouchEvent('touchstart', {
-          bubbles: true, cancelable: true, composed: true,
-          touches: [touch], targetTouches: [touch], changedTouches: [touch],
-        }));
-        const endEv = new hostWin.TouchEvent('touchend', {
-          bubbles: true, cancelable: true, composed: true,
-          touches: [], targetTouches: [], changedTouches: [touch],
-        });
-        const notPrevented = target.dispatchEvent(endEv);
-        if (!notPrevented || endEv.defaultPrevented) {
-          touchHandled = true;
-        }
-      } catch (_) {}
+    if (isTouchEnv) {
+      const touch = createTouchObj(target, cx, cy);
+      if (touch && typeof hostWin.TouchEvent === 'function') {
+        try {
+          target.dispatchEvent(new hostWin.TouchEvent('touchstart', {
+            bubbles: true, cancelable: true, composed: true,
+            touches: [touch], targetTouches: [touch], changedTouches: [touch],
+          }));
+          const endEv = new hostWin.TouchEvent('touchend', {
+            bubbles: true, cancelable: true, composed: true,
+            touches: [], targetTouches: [], changedTouches: [touch],
+          });
+          const notPrevented = target.dispatchEvent(endEv);
+          if (!notPrevented || endEv.defaultPrevented) {
+            touchHandled = true;
+          }
+        } catch (_) {}
+      }
     }
 
     if (typeof hostWin.PointerEvent === 'function') {
       try {
         target.dispatchEvent(new hostWin.PointerEvent('pointerup', {
-          ...baseOpts, pointerId: 1, pointerType: 'touch', isPrimary: true, buttons: 0,
+          ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 0,
         }));
       } catch (_) {}
     }
 
     let clickPrevented = false;
-    if (!touchHandled) {
+    if (!touchHandled || hasFrameworkClickProps(target)) {
       try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); } catch (_) {}
       try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); } catch (_) {}
       try {
@@ -2131,6 +2185,21 @@
         -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
         min-height: 92px;
+      }
+      #${ROOT_ID}[data-cols="5"] .st-dock-panel {
+        width: min(94vw, 396px);
+      }
+      #${ROOT_ID}[data-cols="5"] .st-dock-grid {
+        gap: 6px;
+        padding: 10px;
+        max-height: min(64vh, 430px);
+      }
+      #${ROOT_ID}[data-cols="5"] .st-dock-slot {
+        padding: 7px 3px 6px;
+        gap: 4px;
+      }
+      #${ROOT_ID}[data-cols="5"] .st-dock-slot-label {
+        font-size: 10.5px;
       }
       .st-dock-empty {
         grid-column: 1 / -1;
@@ -3223,6 +3292,7 @@
           <div class="st-chip-group">
             <button type="button" class="st-chip-btn${ap.columns === 3 ? ' is-active' : ''}" data-ap-cols="3">3 列</button>
             <button type="button" class="st-chip-btn${ap.columns === 4 ? ' is-active' : ''}" data-ap-cols="4">4 列</button>
+            <button type="button" class="st-chip-btn${ap.columns === 5 ? ' is-active' : ''}" data-ap-cols="5">5×5</button>
           </div>
         </div>
       </div>
@@ -3620,6 +3690,17 @@
     }, 2400);
   }
 
+  function flushDirtyIcons() {
+    for (const item of dockedItems.values()) {
+      if (item.iconDirty && isDockedElementAlive(item.el)) {
+        item.iconDirty = false;
+        if (isCandidateVisible(item.el)) {
+          renderItemIcon(item);
+        }
+      }
+    }
+  }
+
   function setPanelOpen(open) {
     isOpen = open;
     orbEl.classList.toggle('is-open', open);
@@ -3627,6 +3708,7 @@
     if (open) {
       clearIdleHide();
       scanFloatingElements();
+      flushDirtyIcons();
       positionPanel();
       renderFolderBar();
       applyFolderFilter();
@@ -3875,8 +3957,11 @@
     slotEl.appendChild(editBtn);
     slotEl.appendChild(releaseBtn);
 
-    const item = { sig, el, slotEl, stageEl, labelEl, isIsland, autoPreset, sourceType, hostId, expandedOpen: false };
-    renderItemIcon(item);
+    const item = { sig, el, slotEl, stageEl, labelEl, isIsland, autoPreset, sourceType, hostId, expandedOpen: false, iconDirty: !isOpen };
+    if (isOpen) {
+      renderItemIcon(item);
+      item.iconDirty = false;
+    }
 
     el.querySelectorAll('img').forEach((img) => {
       if (!img.complete) {
@@ -3913,11 +3998,11 @@
 
     if (!state.order.includes(sig)) {
       state.order.push(sig);
-      saveState();
+      if (!isBatchDocking) saveState();
     }
 
     insertSlotByOrder(slotEl, sig);
-    updateCounts();
+    if (!isBatchDocking) updateCounts();
     return true;
   }
 
@@ -3926,6 +4011,10 @@
     if (!item) return;
 
     const { el, slotEl } = item;
+    if (el) {
+      const sObs = elementStyleObservers.get(el);
+      if (sObs) { try { sObs.disconnect(); } catch (_) {} elementStyleObservers.delete(el); }
+    }
     if (el && el.isConnected) {
       unparkEl(el);
       delete el.dataset.stDockSig;
@@ -4105,10 +4194,11 @@
         const childInfo = classifyFloatingCandidate(child, false, parentIsFixed);
         if (childInfo) {
           dockElement(child, false, childInfo);
-        } else if (parentIsFixed && child.children && child.children.length > 0 && child.children.length <= 6 && isTransparentWrapper(child)) {
+        } else if (child.children && child.children.length > 0 && child.children.length <= 10 && !isHardForbiddenZone(child)) {
+          const childFixed = parentIsFixed || (isTransparentWrapper(child) && hostWin.getComputedStyle(child).position === 'fixed');
           for (const gc of Array.from(child.children)) {
             if (isExcludedElement(gc) || isElParked(gc)) continue;
-            const gcInfo = classifyFloatingCandidate(gc, false, true);
+            const gcInfo = classifyFloatingCandidate(gc, false, childFixed);
             if (gcInfo) dockElement(gc, false, gcInfo);
           }
         } else if (state.manualSelectors.length > 0 && !isForbiddenZone(child)) {
@@ -4156,12 +4246,18 @@
       } catch (_) {}
 
       const beforeCount = dockedItems.size;
-      for (const el of topNodes) {
-        try {
-          inspectContainerElement(el);
-        } catch (_) {}
+      isBatchDocking = true;
+      try {
+        for (const el of topNodes) {
+          try {
+            inspectContainerElement(el);
+          } catch (_) {}
+        }
+      } finally {
+        isBatchDocking = false;
       }
       if (dockedItems.size !== beforeCount) {
+        saveState();
         updateCounts();
       }
     } finally {
@@ -4303,6 +4399,7 @@
 
     let curr = rawTarget;
     let prev = null;
+    let bestPickable = isPickableBounds(rawTarget) ? rawTarget : null;
 
     for (let i = 0; i < 16 && curr && curr.nodeType === 1; i++) {
       if (isHardForbiddenZone(curr)) return null;
@@ -4310,29 +4407,34 @@
       const style = hostWin.getComputedStyle(curr);
       const isFixedLike = style.position === 'fixed' || style.position === 'sticky';
 
+      if (!hasInput && !isFixedLike && isPickableBounds(curr)) {
+        bestPickable = curr;
+      }
+
       // 若命中含输入框的根节点（如悬浮球与隐藏面板同挂一个根节点），不收纳根节点，改收纳被点中的子元素
       if (hasInput) {
-        if (prev && isPickableBounds(prev)) {
-          if (isFixedLike) return prev;
-          // 继续向上确认是否处于 fixed 容器内，或子节点本身就是悬浮球
-          const prevPos = hostWin.getComputedStyle(prev).position;
-          if (prevPos === 'fixed' || prevPos === 'sticky' || prevPos === 'absolute') {
-            return prev;
+        const cand = (prev && isPickableBounds(prev)) ? prev : bestPickable;
+        if (cand) {
+          if (isFixedLike) return cand;
+          const candPos = hostWin.getComputedStyle(cand).position;
+          if (candPos === 'fixed' || candPos === 'sticky' || candPos === 'absolute') {
+            return cand;
           }
         }
         if (isFixedLike) {
-          return (prev && isPickableBounds(prev)) ? prev : null;
+          return cand || null;
         }
       } else if (isFixedLike) {
-        // 若外层是 pointer-events:none 的 fixed 空壳（如 Outfit-Manager #om-fab-main），或影子 DOM 外壳，优先返回内部真正可点击的子按钮
-        if ((style.pointerEvents === 'none' || Boolean(curr.shadowRoot)) && prev && isPickableBounds(prev)) {
-          return prev;
+        const cand = (prev && isPickableBounds(prev)) ? prev : bestPickable;
+        // 若外层是 pointer-events:none 的 fixed 空壳 / React·Vue 全屏 Portal 遮罩 / 影子 DOM 外壳，返回内部真正可点击的子按钮
+        if ((style.pointerEvents === 'none' || Boolean(curr.shadowRoot)) && cand) {
+          return cand;
         }
         if (isPickableBounds(curr)) {
           return curr;
         }
-        if (prev && isPickableBounds(prev)) {
-          return prev;
+        if (cand) {
+          return cand;
         }
         return null;
       }
@@ -4639,6 +4741,10 @@
       try { obs.disconnect(); } catch (_) {}
     }
     containerObservers.clear();
+    for (const obs of elementStyleObservers.values()) {
+      try { obs.disconnect(); } catch (_) {}
+    }
+    elementStyleObservers.clear();
     if (idleTimer) hostWin.clearTimeout(idleTimer);
     if (scanTimer) hostWin.clearTimeout(scanTimer);
     if (pickHintTimer) hostWin.clearTimeout(pickHintTimer);
@@ -4710,11 +4816,11 @@
     // 0ms 立即首扫，防止开屏时已挂载的悬浮球闪现
     scanFloatingElements();
     scheduleScan(250);
-    [1200, 3000, 6000, 10000, 16000].forEach((ms) => {
+    [800, 2200, 5000, 10000].forEach((ms) => {
       hostWin.setTimeout(() => {
         if (!isCleanedUp) {
           scanFloatingElements();
-          refreshAllIcons();
+          if (isOpen) flushDirtyIcons();
         }
       }, ms);
     });
@@ -4722,7 +4828,7 @@
     const onWinLoad = () => {
       if (!isCleanedUp) {
         scanFloatingElements();
-        refreshAllIcons();
+        if (isOpen) flushDirtyIcons();
       }
     };
     hostWin.addEventListener('load', onWinLoad, { once: true });
