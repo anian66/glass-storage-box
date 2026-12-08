@@ -1,7 +1,24 @@
 {
-  "version": "1.0.6",
+  "version": "1.0.8",
   "scriptUrl": "st_floating_dock.js",
   "changelog": [
+    {
+      "version": "1.0.8",
+      "date": "2026-12-08",
+      "items": [
+        "接入酒馆助手（TavernHelper.getScriptTrees）与 SillyTavern 原生上下文（SillyTavern.getContext）元数据桥接：直接反查已启用脚本与扩展的真实原版名称，彻底解决新导入脚本/扩展被改名或显示代码 ID 的问题。",
+        "融合 arrive.js / ElementGetter 持续到达监听模式：会话中途新导入或新启用的扩展、脚本一挂载即在 0ms 微任务内同步检测并收纳，消除首次露头闪烁与漏收。",
+        "监听 SillyTavern 原生 eventSource（SETTINGS_UPDATED / APP_READY / CHAT_CHANGED），启用新扩展或切换配置后即时同步收纳与刷新真实名称。"
+      ]
+    },
+    {
+      "version": "1.0.7",
+      "date": "2026-12-08",
+      "items": [
+        "优化原版名称识别：自动关联读取酒馆扩展面板（#extensions_settings / #extensions_settings2）里的真实插件/扩展原名，不再把无 title 的悬浮球显示成 om-fab-main / st-chatu8-fab 这类代码 ID；同时仅去除“点击打开/打开”等动词提示前缀，完整保留插件自身原名。",
+        "升级手动拾取为「连续拾取模式」：点一次「+」后可连续点击收纳多个悬浮窗，顶部实时提示已收纳数量与名称，全部选完再点「完成」统一返回收纳盒，无需反复开关拾取。"
+      ]
+    },
     {
       "version": "1.0.6",
       "date": "2026-12-08",
