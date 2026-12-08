@@ -35,10 +35,18 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '1.0.3';
+  const SCRIPT_VERSION = '1.0.4';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '1.0.4',
+      date: '2026-12-08',
+      items: [
+        '重构热更新拉取架构（SHA 锁定 CDN）：检查更新时先从 GitHub API 获取最新 commit SHA，再用 @<sha> 锁定 jsDelivr / Fastly / Raw 镜像拉取，彻底解决 jsDelivr @main 分支缓存长达 24 小时导致无法拉取新版脚本的问题；同版本号提交新补丁时也支持一键热覆盖，更新完成后自动原地热重载并刷新界面。',
+        '修复 5×5 网格及窄屏模式下收纳面板与主悬浮球本体重合遮挡关闭按钮的问题：面板定位改为按实际渲染宽度计算，桌面端自动留足间距，窄屏端自动避让到悬浮球上方或下方。',
+      ],
+    },
     {
       version: '1.0.3',
       date: '2026-12-08',
@@ -501,9 +509,16 @@
   let updatesViewEl = null;
   let verPillBtn = null;
   let updateCheckTimer = null;
+  let currentHotpatchSha = '';
+  try {
+    const _hp = JSON.parse(hostWin.localStorage.getItem(HOTPATCH_KEY) || 'null');
+    if (_hp && typeof _hp.sha === 'string') currentHotpatchSha = _hp.sha;
+  } catch (_) {}
+
   let updateRuntime = {
     status: 'idle', // idle | checking | up-to-date | available | updating | error | unconfigured
     latestVersion: SCRIPT_VERSION,
+    latestSha: '',
     scriptUrl: '',
     scriptFallbacks: [],
     message: '点击「检查更新」获取最新版本信息。',
@@ -2851,17 +2866,46 @@
 
   // ==================== 自动更新与热补丁引擎 ====================
 
-  function resolveManifestUrls(rawSource) {
+  function parseGithubRepo(rawSource) {
+    const s = String(rawSource || '').trim();
+    if (!s || s.endsWith('.json')) return '';
+    const m = s.match(/^(?:https?:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/)?$/i);
+    return m ? m[1] : '';
+  }
+
+  async function resolveLatestCommitSha(repo) {
+    if (!repo) return '';
+    try {
+      const res = await hostWin.fetch(`https://api.github.com/repos/${repo}/commits/main?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/vnd.github.v3+json' },
+      });
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data && typeof data.sha === 'string' && data.sha.length >= 7) {
+          return data.sha;
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function resolveManifestUrls(rawSource, commitSha = '') {
     const s = String(rawSource || '').trim();
     if (!s) return [];
-    const ghRepoMatch = s.match(/^(?:https?:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/)?$/i);
-    if (ghRepoMatch && !s.endsWith('.json')) {
-      const repo = ghRepoMatch[1];
-      return [
-        `https://cdn.jsdelivr.net/gh/${repo}@main/manifest.json`,
-        `https://fastly.jsdelivr.net/gh/${repo}@main/manifest.json`,
-        `https://raw.githubusercontent.com/${repo}/main/manifest.json`,
-      ];
+    const repo = parseGithubRepo(s);
+    if (repo) {
+      const urls = [];
+      if (commitSha) {
+        // 用精确 commit SHA 锁定 jsDelivr，彻底绕过 @main 分支 24 小时旧缓存，国内外均 0 秒直达最新版！
+        urls.push(`https://cdn.jsdelivr.net/gh/${repo}@${commitSha}/manifest.json`);
+        urls.push(`https://fastly.jsdelivr.net/gh/${repo}@${commitSha}/manifest.json`);
+        urls.push(`https://raw.githubusercontent.com/${repo}/${commitSha}/manifest.json`);
+      }
+      urls.push(`https://raw.githubusercontent.com/${repo}/main/manifest.json`);
+      urls.push(`https://fastly.jsdelivr.net/gh/${repo}@main/manifest.json`);
+      urls.push(`https://cdn.jsdelivr.net/gh/${repo}@main/manifest.json`);
+      return urls;
     }
     if (/^https?:\/\//i.test(s)) {
       return [s];
@@ -2869,27 +2913,27 @@
     return [];
   }
 
-  function resolveScriptUrls(manifestScriptUrl, succeededManifestUrl) {
+  function resolveScriptUrls(manifestScriptUrl, succeededManifestUrl, commitSha = '') {
     const urls = [];
-    const raw = String(manifestScriptUrl || 'st-floating-dock.js').trim();
+    const raw = String(manifestScriptUrl || 'st_floating_dock.js').trim();
+    const repo = parseGithubRepo(state.updateSource || DEFAULT_UPDATE_SOURCE || '');
+    const rel = raw.replace(/^\.?\//, '');
+
     if (/^https?:\/\//i.test(raw)) {
       urls.push(raw);
+    } else if (repo) {
+      if (commitSha) {
+        urls.push(`https://cdn.jsdelivr.net/gh/${repo}@${commitSha}/${rel}`);
+        urls.push(`https://fastly.jsdelivr.net/gh/${repo}@${commitSha}/${rel}`);
+        urls.push(`https://raw.githubusercontent.com/${repo}/${commitSha}/${rel}`);
+      }
+      urls.push(`https://raw.githubusercontent.com/${repo}/main/${rel}`);
+      urls.push(`https://fastly.jsdelivr.net/gh/${repo}@main/${rel}`);
+      urls.push(`https://cdn.jsdelivr.net/gh/${repo}@main/${rel}`);
     } else if (succeededManifestUrl) {
       try {
         urls.push(new URL(raw, succeededManifestUrl).href);
       } catch (_) {}
-    }
-    // 若使用 GitHub 仓库简写，补充 CDN / Raw 镜像兜底
-    const s = String(state.updateSource || DEFAULT_UPDATE_SOURCE || '').trim();
-    const ghRepoMatch = s.match(/^(?:https?:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/)?$/i);
-    if (ghRepoMatch && !/^https?:\/\//i.test(raw)) {
-      const repo = ghRepoMatch[1];
-      const rel = raw.replace(/^\.?\//, '');
-      [
-        `https://cdn.jsdelivr.net/gh/${repo}@main/${rel}`,
-        `https://fastly.jsdelivr.net/gh/${repo}@main/${rel}`,
-        `https://raw.githubusercontent.com/${repo}/main/${rel}`,
-      ].forEach((u) => { if (!urls.includes(u)) urls.push(u); });
     }
     return urls;
   }
@@ -2922,8 +2966,8 @@
 
   async function checkForUpdates({ silent = false, autoApply = false } = {}) {
     const source = (state.updateSource || DEFAULT_UPDATE_SOURCE || '').trim();
-    const manifestUrls = resolveManifestUrls(source);
-    if (manifestUrls.length === 0) {
+    const repo = parseGithubRepo(source);
+    if (!source) {
       updateRuntime.status = 'unconfigured';
       updateRuntime.latestVersion = SCRIPT_VERSION;
       updateRuntime.message = '尚未配置更新源，请在下方填写 GitHub 仓库（如 用户名/仓库名）或 manifest.json 链接。';
@@ -2933,17 +2977,22 @@
     }
 
     updateRuntime.status = 'checking';
-    updateRuntime.message = '正在检查最新版本…';
+    updateRuntime.message = '正在实时拉取仓库最新版本…';
     if (isUpdatesOpen) renderUpdatesPanel();
 
     try {
+      const commitSha = repo ? await resolveLatestCommitSha(repo) : '';
+      const manifestUrls = resolveManifestUrls(source, commitSha);
+      if (manifestUrls.length === 0) throw new Error('无效的更新源格式');
+
       const { data: manifest, url: okUrl } = await fetchFirstOk(manifestUrls, true);
       if (!manifest || typeof manifest.version !== 'string') {
         throw new Error('manifest.json 缺少有效的 version 字段');
       }
       const remoteVer = manifest.version.replace(/^v/i, '').trim();
       updateRuntime.latestVersion = remoteVer;
-      updateRuntime.scriptFallbacks = resolveScriptUrls(manifest.scriptUrl || 'st-floating-dock.js', okUrl);
+      updateRuntime.latestSha = commitSha;
+      updateRuntime.scriptFallbacks = resolveScriptUrls(manifest.scriptUrl || 'st_floating_dock.js', okUrl, commitSha);
       updateRuntime.scriptUrl = updateRuntime.scriptFallbacks[0] || '';
       if (Array.isArray(manifest.changelog) && manifest.changelog.length > 0) {
         updateRuntime.changelog = manifest.changelog;
@@ -2952,9 +3001,14 @@
       state.lastUpdateCheck = updateRuntime.checkedAt;
       saveState();
 
-      if (compareSemver(remoteVer, SCRIPT_VERSION) > 0) {
+      const hasNewerVer = compareSemver(remoteVer, SCRIPT_VERSION) > 0;
+      const hasNewerSha = Boolean(commitSha && currentHotpatchSha && commitSha !== currentHotpatchSha && compareSemver(remoteVer, SCRIPT_VERSION) >= 0);
+
+      if (hasNewerVer || hasNewerSha) {
         updateRuntime.status = 'available';
-        updateRuntime.message = `发现新版本 v${remoteVer}，可立即热更新生效。`;
+        updateRuntime.message = hasNewerVer
+          ? `发现新版本 v${remoteVer}，点击「手动更新」即可直接覆盖生效（无需重导 JSON）。`
+          : `检测到仓库有新提交（${commitSha.slice(0, 7)}），可点击「手动更新」立即拉取覆盖。`;
         syncUpdateBadge();
         if (isUpdatesOpen) renderUpdatesPanel();
         if (autoApply && state.autoUpdate !== false) {
@@ -2964,7 +3018,9 @@
       }
 
       updateRuntime.status = 'up-to-date';
-      updateRuntime.message = '当前已是所选目标版本。';
+      updateRuntime.message = commitSha
+        ? `当前已是最新版本（${commitSha.slice(0, 7)}）。`
+        : '当前已是所选目标版本。';
       syncUpdateBadge();
       if (isUpdatesOpen) renderUpdatesPanel();
       return false;
@@ -3001,6 +3057,7 @@
       const runner = new Function(code);
       const patchPayload = {
         version: updateRuntime.latestVersion,
+        sha: updateRuntime.latestSha || '',
         code,
         changelog: updateRuntime.changelog,
         updatedAt: Date.now(),
@@ -3039,7 +3096,9 @@
 
   function renderUpdatesPanel() {
     if (!updatesViewEl) return;
-    const hasUpdate = compareSemver(updateRuntime.latestVersion, SCRIPT_VERSION) > 0;
+    const hasUpdate =
+      compareSemver(updateRuntime.latestVersion, SCRIPT_VERSION) > 0 ||
+      updateRuntime.status === 'available';
     const isBusy = updateRuntime.status === 'checking' || updateRuntime.status === 'updating';
     const logs = Array.isArray(updateRuntime.changelog) && updateRuntime.changelog.length > 0
       ? updateRuntime.changelog
@@ -3368,6 +3427,7 @@
         state.appearance.columns = Number(btn.dataset.apCols);
         saveState();
         applyAppearanceVars();
+        if (isOpen) hostWin.requestAnimationFrame(() => { if (!isCleanedUp && isOpen) positionPanel(); });
         renderAppearancePanel();
       });
     });
@@ -3647,22 +3707,38 @@
     if (!panelEl || !orbEl) return;
     const { vw, vh } = getViewportSize();
     const orbRect = orbEl.getBoundingClientRect();
-    const panelWidth = Math.min(356, vw - 24);
-    const panelHeight = Math.min(520, vh - 76);
-    const gap = 10;
+    const cols = Number(state.appearance.columns) || 3;
+    const defaultW = cols === 5 ? Math.min(396, Math.round(vw * 0.94)) : Math.min(356, vw - 24);
+    const panelWidth = Math.min(panelEl.offsetWidth || defaultW, vw - 16);
+    const panelHeight = Math.min(panelEl.offsetHeight || Math.min(520, vh - 76), vh - 24);
+    const gap = 12;
 
     let left;
-    if (state.side === 'right') {
-      left = Math.max(12, orbRect.left - panelWidth - gap);
-      if (orbRect.left < panelWidth + 20) left = Math.max(12, vw - panelWidth - 12);
-    } else {
-      left = Math.min(vw - panelWidth - 12, orbRect.right + gap);
-      if (vw - orbRect.right < panelWidth + 20) left = 12;
-    }
+    let top;
+    const fitsLeftOfOrb = state.side === 'right' && orbRect.left >= panelWidth + gap + 8;
+    const fitsRightOfOrb = state.side === 'left' && (vw - orbRect.right) >= panelWidth + gap + 8;
 
-    let top = orbRect.top - 20;
-    if (top + panelHeight > vh - 16) top = Math.max(16, vh - panelHeight - 16);
-    if (top < 16) top = 16;
+    if (fitsLeftOfOrb) {
+      left = orbRect.left - panelWidth - gap;
+      top = orbRect.top - 20;
+      if (top + panelHeight > vh - 14) top = Math.max(14, vh - panelHeight - 14);
+      if (top < 14) top = 14;
+    } else if (fitsRightOfOrb) {
+      left = orbRect.right + gap;
+      top = orbRect.top - 20;
+      if (top + panelHeight > vh - 14) top = Math.max(14, vh - panelHeight - 14);
+      if (top < 14) top = 14;
+    } else {
+      // 窄屏/手机端水平放不下并排：居中显示面板，并在垂直方向避开悬浮球（优先放球下方或球上方）
+      left = Math.max(8, Math.round((vw - panelWidth) / 2));
+      const spaceBelow = vh - orbRect.bottom - gap - 12;
+      const spaceAbove = orbRect.top - gap - 12;
+      if (spaceBelow >= Math.min(panelHeight, 260) || spaceBelow >= spaceAbove) {
+        top = Math.min(orbRect.bottom + gap, Math.max(12, vh - panelHeight - 12));
+      } else {
+        top = Math.max(12, orbRect.top - panelHeight - gap);
+      }
+    }
 
     panelEl.style.left = `${Math.round(left)}px`;
     panelEl.style.top = `${Math.round(top)}px`;
