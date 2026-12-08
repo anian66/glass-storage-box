@@ -1,7 +1,16 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.3",
   "scriptUrl": "st_floating_dock.js",
   "changelog": [
+    {
+      "version": "1.0.3",
+      "date": "2026-12-08",
+      "items": [
+        "大幅提速多悬浮窗启动与展开：扫描收纳改为批量更新状态与懒渲染图标（面板未展开时不重复克隆 DOM），并新增已收纳节点 style/class 零延迟防闪烁守护，防止 React/Vue/定时器改写样式导致反复闪烁。",
+        "全面增强 React / Vue / Svelte / Tailwind 等第三方框架插件适配：支持 Tailwind fixed 类与 3 层嵌套根容器自动发现，手动拾取穿透全屏 Portal 遮罩，优化点击事件派发（按设备区分鼠标/触控并确保合成 click 触发）。",
+        "外观美化新增「5×5」图标格子排列，一屏最多展示 25 个悬浮窗图标。"
+      ]
+    },
     {
       "version": "1.0.2",
       "date": "2026-12-08",
