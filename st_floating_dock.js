@@ -35,10 +35,27 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '1.0.6';
+  const SCRIPT_VERSION = '1.0.8';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '1.0.8',
+      date: '2026-12-08',
+      items: [
+        '接入酒馆助手（TavernHelper.getScriptTrees）与 SillyTavern 原生上下文（SillyTavern.getContext）元数据桥接：直接反查已启用脚本与扩展的真实原版名称，彻底解决新导入脚本/扩展被改名或显示代码 ID 的问题。',
+        '融合 arrive.js / ElementGetter 持续到达监听模式：会话中途新导入或新启用的扩展、脚本一挂载即在 0ms 微任务内同步检测并收纳，消除首次露头闪烁与漏收。',
+        '监听 SillyTavern 原生 eventSource（SETTINGS_UPDATED / APP_READY / CHAT_CHANGED），启用新扩展或切换配置后即时同步收纳与刷新真实名称。',
+      ],
+    },
+    {
+      version: '1.0.7',
+      date: '2026-12-08',
+      items: [
+        '优化原版名称识别：自动关联读取酒馆扩展面板（#extensions_settings / #extensions_settings2）里的真实插件/扩展原名，不再把无 title 的悬浮球显示成 om-fab-main / st-chatu8-fab 这类代码 ID；同时仅去除“点击打开/打开”等动词提示前缀，完整保留插件自身原名。',
+        '升级手动拾取为「连续拾取模式」：点一次「+」后可连续点击收纳多个悬浮窗，顶部实时提示已收纳数量与名称，全部选完再点「完成」统一返回收纳盒，无需反复开关拾取。',
+      ],
+    },
     {
       version: '1.0.6',
       date: '2026-12-08',
@@ -553,6 +570,7 @@
   let isOpen = false;
   let isSortMode = false;
   let isPickMode = false;
+  let pickSessionCount = 0;
   let pickSuppressUntil = 0;
   let isSettingsOpen = false;
   let isUpdatesOpen = false;
@@ -1046,8 +1064,101 @@
     return '';
   }
 
+  function stripTooltipActionPrefix(str) {
+    const s = String(str || '').trim().replace(/\s+/g, ' ');
+    if (!s) return '';
+    // 仅去掉提示语开头的“点击打开/点击展开/点击显示/打开/切换”动词，保留插件/脚本本身原名
+    const stripped = s.replace(/^(?:请)?(?:点击|轻点|按此)?(?:打开|展开|显示|切换|唤出|呼出|开启)\s*/, '').trim();
+    return stripped || s;
+  }
+
+  function findMatchingExtensionDrawerTitle(el) {
+    try {
+      const parent = el.parentElement && el.parentElement !== doc.body ? el.parentElement : null;
+      const rawTokens = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''} ${parent?.id || ''}`.toLowerCase();
+      const parts = rawTokens
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 2 && !['st', 'fab', 'btn', 'button', 'main', 'open', 'float', 'floating', 'ball', 'icon', 'dock', 'parked', 'wrap', 'wrapper', 'container', 'control', 'root', 'panel', 'toggle', 'trigger', 'fixed', 'active', 'show', 'hide', 'mode', 'video', 'widget'].includes(t));
+      if (parts.length === 0) return '';
+
+      const drawers = doc.querySelectorAll('#extensions_settings .inline-drawer, #extensions_settings2 .inline-drawer');
+      if (!drawers || drawers.length === 0) return '';
+
+      for (const drawer of drawers) {
+        const header = drawer.querySelector?.('.inline-drawer-header');
+        if (!header) continue;
+        const drawerTitle = (header.innerText || header.textContent || '').trim().replace(/\s+/g, ' ');
+        if (!drawerTitle) continue;
+        const drawerHaystack = `${drawer.id || ''} ${typeof drawer.className === 'string' ? drawer.className : ''} ${drawer.parentElement?.id || ''} ${drawerTitle}`.toLowerCase();
+        // 检查扩展设置抽屉或其内部带 id 元素是否与悬浮球共享核心标识（如 chatu8 / om- / living-japan）
+        const matched = parts.some((tok) => {
+          if (tok.length >= 3 && drawerHaystack.includes(tok)) return true;
+          if (tok.length === 2 && drawer.querySelector && drawer.querySelector(`[id^="${tok}-"], [id^="${tok}_"]`)) return true;
+          return false;
+        });
+        if (matched) return drawerTitle;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  let cachedScriptMeta = null;
+  let cachedScriptMetaAt = 0;
+
+  function getTavernScriptEntries() {
+    const now = Date.now();
+    if (cachedScriptMeta && now - cachedScriptMetaAt < 5000) return cachedScriptMeta;
+    const list = [];
+    try {
+      const th = hostWin.TavernHelper || (typeof TavernHelper !== 'undefined' ? TavernHelper : null);
+      if (th && typeof th.getScriptTrees === 'function') {
+        const walk = (nodes) => {
+          if (!Array.isArray(nodes)) return;
+          for (const n of nodes) {
+            if (!n) continue;
+            if (n.type === 'script' && n.name && typeof n.content === 'string') {
+              list.push({ name: String(n.name).trim(), content: n.content });
+            }
+            if (Array.isArray(n.scripts)) walk(n.scripts);
+            if (Array.isArray(n.children)) walk(n.children);
+          }
+        };
+        const trees = th.getScriptTrees();
+        if (Array.isArray(trees)) {
+          walk(trees);
+        } else if (trees && typeof trees === 'object') {
+          Object.values(trees).forEach((v) => walk(v));
+        }
+      }
+    } catch (_) {}
+    cachedScriptMeta = list;
+    cachedScriptMetaAt = now;
+    return list;
+  }
+
+  function findMatchingTavernScriptName(el) {
+    try {
+      const scripts = getTavernScriptEntries();
+      if (!scripts || scripts.length === 0) return '';
+      const parent = el.parentElement && el.parentElement !== doc.body ? el.parentElement : null;
+      const idCandidates = [el.id, parent?.id].filter((s) => typeof s === 'string' && s.length >= 3);
+      for (const id of idCandidates) {
+        const hit = scripts.find((s) => s.name !== '玻璃收纳盒' && s.content.includes(id));
+        if (hit) return hit.name;
+      }
+      const clsList = (typeof el.className === 'string' ? el.className : '')
+        .split(/\s+/)
+        .filter((c) => c.length >= 5 && !c.startsWith('st-dock-') && !['fixed', 'rounded', 'button', 'active'].includes(c));
+      for (const cls of clsList) {
+        const hit = scripts.find((s) => s.name !== '玻璃收纳盒' && s.content.includes(cls));
+        if (hit) return hit.name;
+      }
+    } catch (_) {}
+    return '';
+  }
+
   function inferElementLabel(el, sig) {
-    // 仅在用户主动通过 ✎ 重命名时使用自定义名；其余一律原样保留插件/脚本/扩展自身的原版名称，不做改名、删字或截断
+    // 仅在用户主动通过 ✎ 重命名时使用自定义名；其余优先使用插件/扩展/脚本自身的真实原名
     if (state.customLabels[sig]) return state.customLabels[sig];
 
     const parent = el.parentElement && el.parentElement !== doc.body && el.parentElement !== doc.documentElement
@@ -1057,7 +1168,12 @@
     const visibleText = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
     const meaningfulText = visibleText && /[\u4e00-\u9fffA-Za-z0-9]/.test(visibleText) ? visibleText : '';
 
-    const candidates = [
+    // 0. 优先读取酒馆助手脚本列表（TavernHelper.getScriptTrees）里的真实脚本原名，绝不改名
+    const realScriptName = findMatchingTavernScriptName(el);
+    if (realScriptName) return realScriptName;
+
+    // 1. 先检查节点自身、子图标与父节点的显式名称/提示（仅去掉“点击打开/打开”等动词前缀）
+    const explicitCandidates = [
       el.dataset?.name,
       el.dataset?.title,
       el.dataset?.label,
@@ -1073,15 +1189,23 @@
       parent?.getAttribute?.('aria-label'),
       parent?.getAttribute?.('title'),
       parent?.dataset?.tooltip,
-      extractExtensionDirName(el),
-      el.id,
-      parent?.id,
     ];
-
-    for (const raw of candidates) {
+    for (const raw of explicitCandidates) {
       if (typeof raw !== 'string') continue;
-      const clean = raw.trim().replace(/\s+/g, ' ');
+      const clean = stripTooltipActionPrefix(raw);
       if (clean.length > 0) return clean;
+    }
+
+    // 2. 若悬浮球本身无 title/文字（如 om-fab-main-btn、st-chatu8-fab），从酒馆扩展面板读取真实原版扩展名或扩展目录名
+    const drawerTitle = findMatchingExtensionDrawerTitle(el);
+    if (drawerTitle) return drawerTitle;
+
+    const extDir = extractExtensionDirName(el);
+    if (extDir) return extDir;
+
+    // 3. 最后兜底使用原始 ID
+    for (const fallback of [el.id, parent?.id]) {
+      if (typeof fallback === 'string' && fallback.trim()) return fallback.trim();
     }
     return '悬浮项';
   }
@@ -2735,8 +2859,8 @@
     pickBannerEl = doc.createElement('div');
     pickBannerEl.className = 'st-dock-pick-banner';
     pickBannerEl.innerHTML = `
-      <span class="st-dock-pick-text">点一下屏幕上的悬浮球或灵动岛即可收纳</span>
-      <button type="button" class="st-dock-pick-cancel">取消</button>
+      <span class="st-dock-pick-text">连续拾取中：依次点屏幕上的悬浮窗即可收纳</span>
+      <button type="button" class="st-dock-pick-cancel">完成</button>
     `;
     pickTextEl = pickBannerEl.querySelector('.st-dock-pick-text');
 
@@ -4679,19 +4803,23 @@
     const rootNode = target.getRootNode?.();
     const hostId = rootNode && rootNode.host ? rootNode.host.id || '' : '';
     const ok = dockElement(target, true, { hostId });
-    setPickMode(false);
     if (ok) {
-      hostWin.setTimeout(() => {
-        if (!isCleanedUp) setPanelOpen(true);
-      }, 60);
+      pickSessionCount++;
+      const pickedName = inferElementLabel(target, getElementSignature(target, hostId));
+      showPickBannerMessage(`已收 ${pickSessionCount} 个（${pickedName}）· 继续点下一个或点「完成」`, false);
+    } else {
+      showPickBannerMessage('该悬浮窗已在收纳盒中，可继续点其他悬浮窗或点「完成」', false);
     }
   }
 
   function setPickMode(active) {
+    const wasActive = isPickMode;
+    const pickedTotal = pickSessionCount;
     isPickMode = active;
     if (pickBannerEl) pickBannerEl.classList.toggle('is-visible', active);
     if (active) {
-      showPickBannerMessage('点一下屏幕上的悬浮球或灵动岛即可收纳', false);
+      pickSessionCount = 0;
+      showPickBannerMessage('连续拾取中：依次点屏幕上的悬浮窗即可收纳，选完点「完成」', false);
       setPanelOpen(false);
       clearIdleHide();
       hostWin.addEventListener('pointerover', onPickHover, true);
@@ -4705,6 +4833,11 @@
         highlightedEl = null;
       }
       hostWin.removeEventListener('pointerover', onPickHover, true);
+      if (wasActive && pickedTotal > 0) {
+        hostWin.setTimeout(() => {
+          if (!isCleanedUp && !isPickMode) setPanelOpen(true);
+        }, 60);
+      }
       hostWin.setTimeout(() => {
         if (!isPickMode) {
           hostWin.removeEventListener('pointerdown', onPickPointerDown, true);
@@ -4972,6 +5105,23 @@
       }
     };
     hostWin.addEventListener('load', onWinLoad, { once: true });
+
+    // 监听 SillyTavern 原生 eventSource（新导入/启用扩展或配置变更时即时补收并刷新原名）
+    try {
+      const stCtx = hostWin.SillyTavern?.getContext?.();
+      const es = stCtx?.eventSource;
+      const et = stCtx?.eventTypes || stCtx?.event_types || {};
+      if (es && typeof es.on === 'function') {
+        const onStEvent = () => {
+          if (isCleanedUp) return;
+          cachedScriptMeta = null;
+          scheduleScan(120);
+        };
+        [et.APP_READY || 'app_ready', et.CHAT_CHANGED || 'chat_id_changed', et.SETTINGS_UPDATED || 'settings_updated'].forEach((ev) => {
+          try { es.on(ev, onStEvent); } catch (_) {}
+        });
+      }
+    } catch (_) {}
 
     // 监听酒馆启动/切换聊天事件，确保晚于收纳盒加载的扩展和脚本都能自动补收
     if (typeof eventOn === 'function') {
