@@ -35,10 +35,18 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '1.0.1';
+  const SCRIPT_VERSION = '1.0.2';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '1.0.2',
+      date: '2026-12-08',
+      items: [
+        '修复将悬浮窗移出收纳盒后，使用「+」手动拾取无法单独收回的问题（优先按坐标命中已移出列表，同时将拾取向上追溯层级放宽至 16 层以兼容深层 SVG 图标）。',
+        '在底部「点击后自动收起」与「贴边半隐防误触」之间新增「点两次防误触」开关：勾选为半隐时点两次再展开，取消勾选则点一次直接展开。',
+      ],
+    },
     {
       version: '1.0.1',
       date: '2026-12-08',
@@ -136,6 +144,7 @@
     topRatio: 0.42,
     autoHide: true,
     autoCollapse: true,
+    doubleTapWake: true,
     activeFolder: 'all',
     folders: [],
     itemFolders: {},
@@ -2559,6 +2568,10 @@
           <input type="checkbox" data-setting="autoCollapse" ${state.autoCollapse ? 'checked' : ''} />
           <span>点击后自动收起</span>
         </label>
+        <label class="st-dock-toggle" title="勾选：贴边半隐时点两次再展开；取消勾选：点一次直接展开">
+          <input type="checkbox" data-setting="doubleTapWake" ${state.doubleTapWake !== false ? 'checked' : ''} />
+          <span>点两次防误触</span>
+        </label>
         <label class="st-dock-toggle">
           <input type="checkbox" data-setting="autoHide" ${state.autoHide ? 'checked' : ''} />
           <span>贴边半隐防误触</span>
@@ -4291,7 +4304,7 @@
     let curr = rawTarget;
     let prev = null;
 
-    for (let i = 0; i < 8 && curr && curr.nodeType === 1; i++) {
+    for (let i = 0; i < 16 && curr && curr.nodeType === 1; i++) {
       if (isHardForbiddenZone(curr)) return null;
       const hasInput = containsEditableInput(curr);
       const style = hostWin.getComputedStyle(curr);
@@ -4339,9 +4352,27 @@
     return null;
   }
 
+  function hitTestReleasedElement(clientX, clientY) {
+    if (releasedElements.size === 0) return null;
+    const pad = 6;
+    for (const [sig, el] of releasedElements.entries()) {
+      if (!el || !el.isConnected) continue;
+      try {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 8 && r.height >= 8 &&
+            clientX >= r.left - pad && clientX <= r.right + pad &&
+            clientY >= r.top - pad && clientY <= r.bottom + pad) {
+          return { sig, el };
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   function onPickHover(e) {
     if (!isPickMode || isEventInsideDock(e)) return;
-    const candidate = findPickableFloatingTarget(resolveComposedTarget(e));
+    const releasedHit = hitTestReleasedElement(e.clientX, e.clientY);
+    const candidate = releasedHit ? releasedHit.el : findPickableFloatingTarget(resolveComposedTarget(e));
     if (highlightedEl && highlightedEl !== candidate) {
       highlightedEl.classList.remove('st-dock-pick-highlight');
       highlightedEl = null;
@@ -4379,7 +4410,8 @@
     pickSuppressUntil = Date.now() + 420;
 
     const rawTarget = resolveComposedTarget(e);
-    let target = findPickableFloatingTarget(rawTarget);
+    const releasedHit = hitTestReleasedElement(e.clientX, e.clientY);
+    let target = releasedHit ? releasedHit.el : findPickableFloatingTarget(rawTarget);
     if (!target && typeof doc.elementsFromPoint === 'function') {
       try {
         for (const elAt of doc.elementsFromPoint(e.clientX, e.clientY)) {
@@ -4388,6 +4420,15 @@
           if (cand) { target = cand; break; }
         }
       } catch (_) {}
+    }
+    if (target) {
+      // 若手动拾取命中了已移出的悬浮窗（或其子节点/父节点），先清除其忽略标记再重新收纳
+      for (const [rSig, rEl] of Array.from(releasedElements.entries())) {
+        if (rEl === target || (rEl?.contains && rEl.contains(target)) || (target.contains && target.contains(rEl))) {
+          releasedElements.delete(rSig);
+          state.ignored = state.ignored.filter((s) => s !== rSig);
+        }
+      }
     }
 
     if (!target) {
@@ -4494,10 +4535,11 @@
         saveState();
         positionOrb();
         scheduleIdleHide();
-      } else if (wasIdle) {
+      } else if (wasIdle && state.doubleTapWake !== false) {
         clearIdleHide();
         scheduleIdleHide();
       } else {
+        clearIdleHide();
         setPanelOpen(!isOpen);
       }
     });
