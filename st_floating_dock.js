@@ -35,10 +35,19 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '1.0.0';
+  const SCRIPT_VERSION = '1.0.1';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
-  const DEFAULT_UPDATE_SOURCE = ''; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
+  const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '1.0.1',
+      date: '2026-12-08',
+      items: [
+        '修复部分扩展只收纳了内部图标而未收纳外层可点击按钮导致的“盒内点不开、原位置还能点、名字变化”问题：自动向上归位到外层按钮，并同步继承父容器标题。',
+        '彻底消除从收纳盒内点击打开插件/脚本时的屏幕闪现：触发点击期间保持原悬浮球零闪烁隐藏，仅在节点自身真正展开为面板时才放行显示。',
+        '增强预设更新编辑器等深层/较高悬浮工具条的自动识别与手动拾取（手动拾取高度上限放宽至 260px），并瘦身 JSON 体积提升各机型导入成功率。',
+      ],
+    },
     {
       version: '1.0.0',
       date: '2026-12-08',
@@ -449,6 +458,9 @@
     '[class*="floating-widget" i]',
     '[class*="rd-island" i]',
     '[class*="launcher" i]',
+    '[id*="preset" i]',
+    '[id*="editor" i]',
+    '[class*="floating" i]',
   ].join(',');
 
   // 已收纳项：sig -> { sig, el, slotEl, stageEl, labelEl, isIsland, autoPreset, hostId, expandedOpen }
@@ -918,16 +930,28 @@
     if (el.id === 'st-chatu8-fab') {
       return 'Chatu8';
     }
+    if (el.id === 'living-japan-open' || el.id === 'living-japan-floating-control') {
+      return 'Living Japan';
+    }
+
+    const parent = el.parentElement && el.parentElement !== doc.body && el.parentElement !== doc.documentElement
+      ? el.parentElement
+      : null;
 
     const candidates = [
       el.dataset?.name,
       el.dataset?.tooltip,
       el.getAttribute('aria-label'),
       el.getAttribute('title'),
+      parent?.dataset?.name,
+      parent?.dataset?.tooltip,
+      parent?.getAttribute?.('aria-label'),
+      parent?.getAttribute?.('title'),
       el.querySelector('img')?.getAttribute('alt'),
       el.querySelector('[title]')?.getAttribute('title'),
       (el.textContent || '').trim().replace(/\s+/g, ' '),
       el.id,
+      parent?.id,
     ];
     for (const raw of candidates) {
       if (!raw) continue;
@@ -1341,6 +1365,14 @@
   }
 
   function resolveClickTarget(el) {
+    if (!el) return el;
+    try {
+      const cs = hostWin.getComputedStyle(el);
+      if (cs && cs.pointerEvents === 'none' && el.parentElement && el.parentElement !== doc.body) {
+        const pcs = hostWin.getComputedStyle(el.parentElement);
+        if (pcs && pcs.pointerEvents !== 'none') return el.parentElement;
+      }
+    } catch (_) {}
     if (el.tagName === 'BUTTON' || el.tagName === 'A') return el;
     const innerBtn = el.querySelector('button:not([disabled]), a[href], [role="button"]');
     if (innerBtn && isCandidateVisible(innerBtn)) return innerBtn;
@@ -1434,7 +1466,8 @@
     const el = item?.el;
     if (!el || !el.isConnected) return;
 
-    unparkEl(el);
+    // 触发点击期间保持原悬浮球 clip-path 隐藏（getBoundingClientRect 与事件派发完全不受影响），彻底消除打开插件时的屏幕闪现！
+    // 仅在点击后检测到节点自身真正展开为大面板时，才由 checkPark 放行显示。
 
     let needSecondTap = false;
     let target = el;
@@ -1495,8 +1528,9 @@
         }
       };
       const finishParking = () => {
-        hostWin.setTimeout(checkPark, 180);
-        hostWin.setTimeout(checkPark, 480);
+        hostWin.setTimeout(checkPark, 60);
+        hostWin.setTimeout(checkPark, 220);
+        hostWin.setTimeout(checkPark, 520);
       };
 
       if (needSecondTap) {
@@ -3693,11 +3727,59 @@
     gridEl.appendChild(slotEl);
   }
 
+  function promoteToClickableFloatingOwner(el) {
+    if (!el || el.nodeType !== 1) return el;
+    let cur = el;
+    for (let step = 0; step < 3; step++) {
+      const parent = cur.parentElement;
+      if (!parent || parent === doc.body || parent === doc.documentElement) break;
+      if (isForbiddenZone(parent)) break;
+      try {
+        const pcs = hostWin.getComputedStyle(parent);
+        if (!pcs || pcs.display === 'none' || pcs.visibility === 'hidden' || pcs.pointerEvents === 'none') break;
+        const pr = parent.getBoundingClientRect();
+        if (pr.width < 18 || pr.height < 18 || pr.width > 180 || pr.height > 180) break;
+        const curIsIconChild =
+          cur.tagName === 'IMG' ||
+          cur.tagName === 'SVG' ||
+          cur.tagName === 'I' ||
+          cur.tagName === 'SPAN' ||
+          hostWin.getComputedStyle(cur).pointerEvents === 'none';
+        const parentIsClickable =
+          parent.tagName === 'BUTTON' ||
+          parent.tagName === 'A' ||
+          parent.getAttribute('role') === 'button' ||
+          pcs.cursor === 'pointer' ||
+          pcs.cursor === 'grab' ||
+          pcs.cursor === 'move' ||
+          pcs.position === 'fixed';
+        if ((curIsIconChild && parentIsClickable) || (parent.tagName === 'BUTTON' || parent.tagName === 'A')) {
+          if ((parent.children?.length || 0) <= 4) {
+            cur = parent;
+            continue;
+          }
+        }
+      } catch (_) {}
+      break;
+    }
+    return cur;
+  }
+
   function dockElement(el, forceManual = false, meta = {}) {
     if (!el || el.nodeType !== 1) return false;
+    el = promoteToClickableFloatingOwner(el);
     if (isForbiddenZone(el)) return false;
     if (!forceManual && isExcludedElement(el)) return false;
     if (isElParked(el)) return false;
+    // 防止重复收纳已收纳元素的子节点；若新目标是已收纳内层图标的真正父按钮，则先释放内层图标再收纳父按钮
+    for (const [existingSig, existingItem] of dockedItems.entries()) {
+      const exEl = existingItem?.el;
+      if (!exEl || exEl === el) continue;
+      if (exEl.contains && exEl.contains(el)) return false;
+      if (el.contains && el.contains(exEl)) {
+        undockElement(existingSig, false);
+      }
+    }
 
     const hostId = meta.hostId || '';
     const sig = getElementSignature(el, hostId);
@@ -4200,8 +4282,8 @@
       return (
         r.width >= 16 &&
         r.height >= 16 &&
-        r.width <= Math.min(380, vw * 0.88) &&
-        r.height <= Math.min(130, vh * 0.35) &&
+        r.width <= Math.min(420, vw * 0.9) &&
+        r.height <= Math.min(260, vh * 0.45) &&
         !isTextHeavyContent(node)
       );
     };
