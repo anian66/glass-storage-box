@@ -35,10 +35,17 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '1.0.4';
+  const SCRIPT_VERSION = '1.0.5';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '1.0.5',
+      date: '2026-12-08',
+      items: [
+        '保留所有插件、脚本与扩展的原版名称：移除内置强制改名、前后缀裁剪、10 字截断和预设图标替名逻辑；按原节点属性、原可见文字、父节点标题及扩展目录原名原样保留，仅在用户手动编辑重命名时覆盖。',
+      ],
+    },
     {
       version: '1.0.4',
       date: '2026-12-08',
@@ -981,51 +988,54 @@
     return null;
   }
 
-  function inferElementLabel(el, sig, autoPreset) {
-    if (state.customLabels[sig]) return state.customLabels[sig];
+  function extractExtensionDirName(el) {
+    try {
+      const imgs = el.tagName === 'IMG' ? [el] : Array.from(el.querySelectorAll?.('img') || []);
+      for (const img of imgs) {
+        const src = img.currentSrc || img.src || img.getAttribute?.('src') || '';
+        const m = src.match(/\/scripts\/extensions\/(?:third-party\/)?([^/?#]+)/i);
+        if (m && m[1]) return decodeURIComponent(m[1]);
+      }
+    } catch (_) {}
+    return '';
+  }
 
-    if (el.classList.contains('rd-island60')) {
-      return 'Rainday';
-    }
-    if (el.id === 'om-fab-main-btn' || el.id === 'om-fab-main') {
-      return '衣橱管理';
-    }
-    if (el.id === 'st-chatu8-fab') {
-      return 'Chatu8';
-    }
-    if (el.id === 'living-japan-open' || el.id === 'living-japan-floating-control') {
-      return 'Living Japan';
-    }
+  function inferElementLabel(el, sig) {
+    // 仅在用户主动通过 ✎ 重命名时使用自定义名；其余一律原样保留插件/脚本/扩展自身的原版名称，不做改名、删字或截断
+    if (state.customLabels[sig]) return state.customLabels[sig];
 
     const parent = el.parentElement && el.parentElement !== doc.body && el.parentElement !== doc.documentElement
       ? el.parentElement
       : null;
 
+    const visibleText = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
+    const meaningfulText = visibleText && /[\u4e00-\u9fffA-Za-z0-9]/.test(visibleText) ? visibleText : '';
+
     const candidates = [
       el.dataset?.name,
+      el.dataset?.title,
+      el.dataset?.label,
+      el.getAttribute?.('aria-label'),
+      el.getAttribute?.('title'),
       el.dataset?.tooltip,
-      el.getAttribute('aria-label'),
-      el.getAttribute('title'),
+      meaningfulText,
+      el.querySelector?.('img')?.getAttribute?.('alt'),
+      el.querySelector?.('[aria-label]')?.getAttribute?.('aria-label'),
+      el.querySelector?.('[title]')?.getAttribute?.('title'),
       parent?.dataset?.name,
-      parent?.dataset?.tooltip,
+      parent?.dataset?.title,
       parent?.getAttribute?.('aria-label'),
       parent?.getAttribute?.('title'),
-      el.querySelector('img')?.getAttribute('alt'),
-      el.querySelector('[title]')?.getAttribute('title'),
-      (el.textContent || '').trim().replace(/\s+/g, ' '),
+      parent?.dataset?.tooltip,
+      extractExtensionDirName(el),
       el.id,
       parent?.id,
     ];
+
     for (const raw of candidates) {
-      if (!raw) continue;
-      let clean = raw.trim().replace(/^打开\s*/, '').split('·')[0].trim();
-      if (!clean) continue;
-      clean = clean.replace(/[-_](floating|float|ball|btn|button|toggle|trigger|icon|widget|dock|island|pill|bar)$/i, '');
-      if (clean.length > 0 && clean.length <= 20) return clean;
-      if (clean.length > 20) return clean.slice(0, 10);
-    }
-    if (autoPreset && PRESET_ICONS[autoPreset]) {
-      return PRESET_ICONS[autoPreset].label;
+      if (typeof raw !== 'string') continue;
+      const clean = raw.trim().replace(/\s+/g, ' ');
+      if (clean.length > 0) return clean;
     }
     return '悬浮项';
   }
