@@ -17,6 +17,7 @@ import {
 } from './state.js';
 import {
   dockElement,
+  undockElement,
   isElParked,
   hasEmbeddedPopupOrPanel,
   flushDirtyIcons,
@@ -48,6 +49,7 @@ export const FORBIDDEN_ANCESTOR_SELECTOR = [
   '#right-nav-panel',
   '#dialogue_popup',
   '#shadow_popup',
+  '#sp-modal-root',
   '#toast-container',
   '#extensions_settings',
   '#extensions_settings2',
@@ -101,6 +103,63 @@ export const TARGETED_FLOATING_SELECTOR = [
 
 
 // ==================== v2.0 四维指纹记忆与精准恢复引擎 ====================
+
+// 某些悬浮插件会把按钮与完整工作面板放在同一个 Shadow DOM 宿主中。
+// 这些面板内部的工具栏/标签按钮不是独立悬浮窗，禁止进入收纳扫描。
+export const NON_DOCK_PANEL_HOST_IDS = new Set(['sp-modal-root']);
+
+export function isInsideNonDockPanelHost(el) {
+  if (!el || el.nodeType !== 1) return false;
+  let cur = el;
+  for (let depth = 0; cur && depth < 10; depth++) {
+    if (cur.id && NON_DOCK_PANEL_HOST_IDS.has(cur.id)) return true;
+    try {
+      const root = cur.getRootNode?.();
+      if (root?.host) {
+        cur = root.host;
+        continue;
+      }
+    } catch (_) {}
+    cur = cur.parentElement || null;
+  }
+  return false;
+}
+
+function removeRememberedPanelEntry(sig) {
+  if (!sig) return;
+  if (state.savedBalls && Object.prototype.hasOwnProperty.call(state.savedBalls, sig)) delete state.savedBalls[sig];
+  state.order = (state.order || []).filter((s) => s !== sig);
+  state.manualSelectors = (state.manualSelectors || []).filter((s) => s !== sig);
+  for (const key of ['itemFolders', 'itemSources', 'customLabels', 'customIcons', 'itemModes']) {
+    if (state[key] && Object.prototype.hasOwnProperty.call(state[key], sig)) delete state[key][sig];
+  }
+}
+
+function purgeRememberedPanelEntries() {
+  let changed = false;
+  // 先释放旧版本已经错误收纳的面板内按钮，恢复其插件原始状态。
+  for (const [sig, item] of Array.from(dockedItems.entries())) {
+    const blockedByHostId = NON_DOCK_PANEL_HOST_IDS.has(item?.hostId || '');
+    if (blockedByHostId || isInsideNonDockPanelHost(item?.el)) {
+      try { undockElement(sig, false); } catch (_) {}
+      removeRememberedPanelEntry(sig);
+      changed = true;
+    }
+  }
+  // 迁移旧版本保存的 Shadow DOM 内部面板按钮指纹，避免启动时再次尝试恢复。
+  for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
+    if (NON_DOCK_PANEL_HOST_IDS.has(fp?.hostId || '')) {
+      removeRememberedPanelEntry(sig);
+      changed = true;
+    }
+  }
+  if (changed) {
+    try { saveState(); } catch (_) {}
+    try { updatePreHideStyles(); } catch (_) {}
+    try { updateCounts(); } catch (_) {}
+  }
+  return changed;
+}
 
 export function cssEscapeSimple(str) {
   const s = String(str || '');
@@ -169,9 +228,9 @@ export function findInShadowRoot(sr, fp, hostId) {
     } catch (_) {}
   }
   for (const sc of Array.from(sr.children || [])) {
-    if (getElementSignature(sc, hostId) === fp.sig) return sc;
+    if (!isHardForbiddenZone(sc) && getElementSignature(sc, hostId) === fp.sig) return sc;
     for (const gsc of Array.from(sc.children || [])) {
-      if (getElementSignature(gsc, hostId) === fp.sig) return gsc;
+      if (!isHardForbiddenZone(gsc) && getElementSignature(gsc, hostId) === fp.sig) return gsc;
     }
   }
   return null;
@@ -320,6 +379,7 @@ export function restoreRememberedBalls({ force = false } = {}) {
   if (!force && (runtime.restoreRanThisFrame || (now - runtime.lastRestoreRunAt < RESTORE_COOLDOWN_MS))) {
     return 0;
   }
+  purgeRememberedPanelEntries();
   const entries = Object.entries(state.savedBalls || {});
   if (entries.length === 0) return 0;
 
@@ -383,6 +443,7 @@ export function restoreRememberedBalls({ force = false } = {}) {
 
 export function isHardForbiddenZone(el) {
   if (!el || el.nodeType !== 1) return true;
+  if (isInsideNonDockPanelHost(el)) return true;
   if (EXCLUDED_TAGS.has(el.tagName)) return true;
   if (el.id && EXCLUDED_IDS.has(el.id)) return true;
   if (el.getAttribute('data-st-dock-ignore') === 'true' || el.hasAttribute('data-st-dock-ignore')) return true;
@@ -965,7 +1026,7 @@ export function isTransparentWrapper(el) {
 
 export function inspectContainerElement(el) {
   if (!el || el.nodeType !== 1) return;
-  if (el.id === ROOT_ID || EXCLUDED_TAGS.has(el.tagName)) return;
+  if (el.id === ROOT_ID || EXCLUDED_TAGS.has(el.tagName) || isInsideNonDockPanelHost(el)) return;
 
   // 特别支持 SillyTavern 扩展浮动容器 #movingDivs 内部的紧凑悬浮入口（绝不收纳 #movingDivs 自身或大面板）
   if (el.id === 'movingDivs') {
@@ -1088,6 +1149,7 @@ export function scanFloatingElements() {
   if (runtime.isScanning || runtime.isCleanedUp) return;
   runtime.isScanning = true;
   try {
+    purgeRememberedPanelEntries();
     pruneDeadItems();
     syncExpandedStates();
     reconcileReleasedElements();

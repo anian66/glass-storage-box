@@ -127,10 +127,19 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '2.3.3';
+export const SCRIPT_VERSION = '2.3.4';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '2.3.4',
+    date: '2026-12-10',
+    items: [
+      '【构画面板防误收】将 #sp-modal-root 及其 Shadow DOM 子树识别为插件工作面板，不再把面板内部的工具按钮、视图切换按钮误当成独立悬浮窗；自动清理 2.3.3 及更早版本已经误记住的面板按钮并恢复原节点。',
+      '【修复外观设置未生效】图标覆层模糊值现在真正应用 backdrop-filter；诊断卡片、输入框与悬浮提示面板同步自定义色调；拖拽影子/拾取横幅/提示框统一跟随背景模糊设置。',
+      '【补齐外观选项】增加面板圆角调节滑块，实时更新主面板与诊断页；保留原有配置并在新版本启动时继续兼容。',
+    ],
+  },
   {
     version: '2.3.3',
     date: '2026-12-10',

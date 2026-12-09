@@ -90,6 +90,9 @@ export function applyAppearanceVars() {
     g: Math.round(g * opacity + surface.g * (1 - opacity)),
     b: Math.round(b * opacity + surface.b * (1 - opacity)),
   };
+  // 图标卡片/输入框/诊断卡片也跟随自定义底色，不再只改变最外层面板。
+  const tileOpacity = mode === 'dark' ? 0.09 : 0.52;
+  const tileHoverOpacity = mode === 'dark' ? 0.17 : 0.86;
   const orbShape = ORB_SHAPES.some((s) => s.id === ap.orbShape) ? ap.orbShape : 'squircle';
   const orbScale = Math.max(0.75, Math.min(1.45, Number(ap.orbScale) || 1));
   const orbOpacity = Math.max(0.25, Math.min(1, Number(ap.orbOpacity) || 0.86));
@@ -104,6 +107,8 @@ export function applyAppearanceVars() {
   dom.rootEl.style.setProperty('--dock-bg', `rgba(${r}, ${g}, ${b}, ${opacity.toFixed(2)})`);
   dom.rootEl.style.setProperty('--dock-bg-strong', `rgba(${r}, ${g}, ${b}, ${strongOpacity.toFixed(2)})`);
   dom.rootEl.style.setProperty('--dock-diag-bg', `rgb(${diagRgb.r}, ${diagRgb.g}, ${diagRgb.b})`);
+  dom.rootEl.style.setProperty('--dock-tile-bg', `rgba(${r}, ${g}, ${b}, ${tileOpacity.toFixed(2)})`);
+  dom.rootEl.style.setProperty('--dock-tile-hover', `rgba(${r}, ${g}, ${b}, ${tileHoverOpacity.toFixed(2)})`);
   dom.rootEl.style.setProperty('--dock-blur', `${blur}px`);
   dom.rootEl.style.setProperty('--dock-radius', `${radius}px`);
   dom.rootEl.style.setProperty('--dock-cols', String(cols));
@@ -976,7 +981,9 @@ export function injectStyles() {
       border-radius: inherit;
       pointer-events: none;
       z-index: 4;
-      /* 避免在面板主毛玻璃内部嵌套 25 个子级 backdrop-filter 导致移动端 GPU 合成器过载，改用纯渐变覆层模拟霜感 */
+      /* 仅在用户主动开启图标覆层并设置模糊值时启用；默认 0px，不增加默认渲染负担。 */
+      backdrop-filter: blur(var(--icon-frost-blur, 0px));
+      -webkit-backdrop-filter: blur(var(--icon-frost-blur, 0px));
       background: linear-gradient(
         145deg,
         rgba(255, 255, 255, var(--icon-frost-hi, 0)),
@@ -1160,8 +1167,8 @@ export function injectStyles() {
       pointer-events: none;
       border-radius: 16px;
       background: var(--dock-bg-strong);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      backdrop-filter: blur(var(--dock-blur, 22px));
+      -webkit-backdrop-filter: blur(var(--dock-blur, 22px));
       border: 1.5px solid var(--dock-accent);
       box-shadow: var(--dock-shadow);
       transform: scale(1.06);
@@ -1198,8 +1205,8 @@ export function injectStyles() {
       padding: 9px 14px;
       border-radius: 999px;
       background: var(--dock-bg-strong);
-      backdrop-filter: blur(18px) saturate(160%);
-      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      backdrop-filter: blur(var(--dock-blur, 22px)) saturate(160%);
+      -webkit-backdrop-filter: blur(var(--dock-blur, 22px)) saturate(160%);
       border: 1px solid var(--dock-border);
       box-shadow: var(--dock-shadow);
       color: var(--dock-text);
@@ -1227,8 +1234,8 @@ export function injectStyles() {
       width: min(310px, calc(100vw - 32px));
       border-radius: 18px;
       background: var(--dock-bg-strong);
-      backdrop-filter: blur(18px) saturate(160%);
-      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      backdrop-filter: blur(var(--dock-blur, 22px)) saturate(160%);
+      -webkit-backdrop-filter: blur(var(--dock-blur, 22px)) saturate(160%);
       border: 1px solid var(--dock-border);
       box-shadow: var(--dock-shadow);
       color: var(--dock-text);
@@ -2040,6 +2047,14 @@ export function renderAppearancePanel() {
         <span style="opacity:0.75">${ap.blur}px</span>
       </div>
       <input class="st-dock-range" type="range" min="4" max="36" step="1" data-ap="blur" value="${ap.blur}" />
+    </div>
+
+    <div class="st-dock-field">
+      <div class="st-dock-field-row">
+        <span class="st-dock-field-label">面板圆角大小</span>
+        <span style="opacity:0.75">${ap.radius}px</span>
+      </div>
+      <input class="st-dock-range" type="range" min="10" max="32" step="1" data-ap="radius" value="${ap.radius}" />
     </div>
 
     <div class="st-dock-field">

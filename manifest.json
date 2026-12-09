@@ -5,12 +5,21 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.3.3",
+  "version": "2.3.4",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "785a03b28daba9893d8766032bd7258cfd90e7d6191e5a0e0ff8477a4b8f2ad2",
   "changelog": [
+    {
+      "version": "2.3.4",
+      "date": "2026-12-10",
+      "items": [
+        "【构画面板防误收】将 #sp-modal-root 及其 Shadow DOM 子树识别为插件工作面板，不再把面板内部的工具按钮、视图切换按钮误当成独立悬浮窗；自动清理旧版本已经误记住的面板按钮并恢复原节点。",
+        "【修复外观设置未生效】图标覆层模糊值现在真正应用 backdrop-filter；诊断卡片、输入框与悬浮提示面板同步自定义色调；拖拽影子/拾取横幅/提示框统一跟随背景模糊设置。",
+        "【补齐外观选项】增加面板圆角调节滑块，实时更新主面板与诊断页。"
+      ]
+    },
     {
       "version": "2.3.3",
       "date": "2026-12-10",
