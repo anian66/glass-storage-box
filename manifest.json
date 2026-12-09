@@ -1,7 +1,16 @@
 {
-  "version": "2.0.2",
+  "version": "2.0.3",
   "scriptUrl": "st_floating_dock.js",
   "changelog": [
+    {
+      "version": "2.0.3",
+      "date": "2026-12-09",
+      "items": [
+        "【彻底修复盒内功能无法打开】修复停泊态 pointer-events: none 导致 resolveClickTarget 误把点击重定向到父容器的致命问题；触发点击期间同步临时恢复 pointer-events 并补全移动端 mousedown/mouseup/click 完整事件链；优化原生直移拖拽拦截阈值（>6px 才拦截），避免微抖吞点击。",
+        "【彻底修复刷新后扩展掉出收纳盒】指纹引擎新增图标特征（imgToken）、拆分稳定类名降级匹配、无 ID Shadow DOM 遍历与签名漂移复用（preferredSig），并移除心跳 30 轮后放弃恢复的硬限制，晚加载与动态类名扩展刷新后也能持续自动归位。",
+        "【彻底消除使用中反复闪烁】重构样式守护与展开判定：watchDockedElementStyle 发现节点已展开时立即放行而非反手强行隐藏；为面板展开/收起加入保护窗口与 2 次连续防抖确认，彻底消除插件动画或切标签时的闪现与打架。"
+      ]
+    },
     {
       "version": "2.0.2",
       "date": "2026-12-09",
@@ -108,5 +117,5 @@
     }
   ],
   "updatedAt": "2026-12-09",
-  "sha256": "2f22361558df13560d48a2e0a106142659e8eadd8b7b035afe459c9925926c7a"
+  "sha256": "c5cfcde5f114a399e5b8688cef5f82aa9b0f354e7ff0ce2cd102b5460e103d4e"
 }
