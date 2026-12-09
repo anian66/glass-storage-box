@@ -64,6 +64,8 @@ import {
   dockElement,
   undockElement,
   reclaimAllReleased,
+  reconcileReleasedElements,
+  pruneDeadItems,
   refreshAllIcons,
   isElParked,
 } from './dockEngine.js';
@@ -185,6 +187,8 @@ export function injectStyles() {
       --dock-border-soft: rgba(120, 110, 100, 0.14);
       --dock-text: #2a2624;
       --dock-text-muted: rgba(42, 38, 36, 0.62);
+      --dock-ink-rgb: 42, 38, 36;
+      --dock-surface-rgb: 255, 255, 255;
       --dock-accent: #8b5e3c;
       --dock-accent-rgb: 139, 94, 60;
       --dock-accent-soft: rgba(139, 94, 60, 0.15);
@@ -205,6 +209,8 @@ export function injectStyles() {
       --dock-border-soft: rgba(255, 255, 255, 0.11);
       --dock-text: #f3f4f8;
       --dock-text-muted: rgba(243, 244, 248, 0.64);
+      --dock-ink-rgb: 243, 244, 248;
+      --dock-surface-rgb: 28, 30, 38;
       --dock-shadow: 0 16px 42px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(0, 0, 0, 0.25);
       --dock-orb-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), inset 0 1px 1px rgba(255, 255, 255, 0.24);
     }
@@ -953,8 +959,7 @@ export function injectStyles() {
       border-radius: inherit;
       pointer-events: none;
       z-index: 4;
-      backdrop-filter: blur(var(--icon-frost-blur, 0px)) saturate(145%);
-      -webkit-backdrop-filter: blur(var(--icon-frost-blur, 0px)) saturate(145%);
+      /* 避免在面板主毛玻璃内部嵌套 25 个子级 backdrop-filter 导致移动端 GPU 合成器过载，改用纯渐变覆层模拟霜感 */
       background: linear-gradient(
         145deg,
         rgba(255, 255, 255, var(--icon-frost-hi, 0)),
@@ -1274,7 +1279,7 @@ export function buildUI() {
 
   dom.orbEl = doc.createElement('button');
   dom.orbEl.type = 'button';
-  dom.orbEl.className = `st-dock-orb side-${state.side}`;
+  dom.orbEl.className = `st-dock-orb side-${getActiveOrbPosition().side}`;
   dom.orbEl.dataset.shape = state.appearance.orbShape || 'squircle';
   dom.orbEl.setAttribute('aria-label', '打开玻璃收纳盒');
   renderOrbIcon();
@@ -2456,7 +2461,8 @@ export function positionOrb() {
 
 export function positionPanel() {
   if (!dom.panelEl || !dom.orbEl) return;
-  const { vw, vh } = getViewportSize();
+  const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
+  const activeSide = getActiveOrbPosition().side;
   const orbRect = dom.orbEl.getBoundingClientRect();
   const cols = Number(state.appearance.columns) || 3;
   const defaultW = cols === 5 ? Math.min(396, Math.round(vw * 0.94)) : Math.min(356, vw - 24);
@@ -2466,28 +2472,28 @@ export function positionPanel() {
 
   let left;
   let top;
-  const fitsLeftOfOrb = state.side === 'right' && orbRect.left >= panelWidth + gap + 8;
-  const fitsRightOfOrb = state.side === 'left' && (vw - orbRect.right) >= panelWidth + gap + 8;
+  const orbRelLeft = orbRect.left - offsetLeft;
+  const orbRelRight = orbRect.right - offsetLeft;
+  const orbRelTop = orbRect.top - offsetTop;
+  const orbRelBottom = orbRect.bottom - offsetTop;
+  const fitsLeftOfOrb = activeSide === 'right' && orbRelLeft >= panelWidth + gap + 8;
+  const fitsRightOfOrb = activeSide === 'left' && (vw - orbRelRight) >= panelWidth + gap + 8;
 
   if (fitsLeftOfOrb) {
-    left = orbRect.left - panelWidth - gap;
-    top = orbRect.top - 20;
-    if (top + panelHeight > vh - 14) top = Math.max(14, vh - panelHeight - 14);
-    if (top < 14) top = 14;
+    left = offsetLeft + orbRelLeft - panelWidth - gap;
+    top = offsetTop + Math.max(14, Math.min(vh - panelHeight - 14, orbRelTop - 20));
   } else if (fitsRightOfOrb) {
-    left = orbRect.right + gap;
-    top = orbRect.top - 20;
-    if (top + panelHeight > vh - 14) top = Math.max(14, vh - panelHeight - 14);
-    if (top < 14) top = 14;
+    left = offsetLeft + orbRelRight + gap;
+    top = offsetTop + Math.max(14, Math.min(vh - panelHeight - 14, orbRelTop - 20));
   } else {
     // 窄屏/手机端水平放不下并排：居中显示面板，并在垂直方向避开悬浮球（优先放球下方或球上方）
-    left = Math.max(8, Math.round((vw - panelWidth) / 2));
-    const spaceBelow = vh - orbRect.bottom - gap - 12;
-    const spaceAbove = orbRect.top - gap - 12;
+    left = offsetLeft + Math.max(8, Math.round((vw - panelWidth) / 2));
+    const spaceBelow = vh - orbRelBottom - gap - 12;
+    const spaceAbove = orbRelTop - gap - 12;
     if (spaceBelow >= Math.min(panelHeight, 260) || spaceBelow >= spaceAbove) {
-      top = Math.min(orbRect.bottom + gap, Math.max(12, vh - panelHeight - 12));
+      top = offsetTop + Math.min(orbRelBottom + gap, Math.max(12, vh - panelHeight - 12));
     } else {
-      top = Math.max(12, orbRect.top - panelHeight - gap);
+      top = offsetTop + Math.max(12, orbRelTop - panelHeight - gap);
     }
   }
 
@@ -2524,7 +2530,13 @@ export function setPanelOpen(open) {
   dom.panelEl.classList.toggle('is-open', open);
   if (open) {
     clearIdleHide();
-    scanFloatingElements();
+    // 遵循 rememberOnlyMode 策略：仅恢复模式下点开面板不再触发全页盲扫与同步回流
+    if (state.rememberOnlyMode === false || !state.hasCompletedFirstScan) {
+      scanFloatingElements();
+    } else {
+      pruneDeadItems();
+      reconcileReleasedElements();
+    }
     flushDirtyIcons();
     positionPanel();
     renderFolderBar();
@@ -2550,7 +2562,7 @@ export function setSortMode(sorting) {
 // ==================== 收纳、清理与兼容 Shadow DOM 浅层扫描 ====================
 
 export function updateCounts() {
-  if (!dom.countEl) return;
+  if (runtime.isCleanedUp || !dom.countEl) return;
   const count = dockedItems.size;
   dom.countEl.textContent = String(count);
   if (dom.badgeEl) {
@@ -2721,7 +2733,15 @@ export function onSortPointerUp() {
   hostWin.removeEventListener('pointerup', onSortPointerUp);
   hostWin.removeEventListener('pointercancel', onSortPointerUp);
 
-  state.order = Array.from(dom.gridEl.querySelectorAll('.st-dock-slot')).map((s) => s.dataset.sig);
+  // 仅对当前在线项做原位重排，完整保留离线/未加载悬浮窗在 state.order 中的排序位置
+  const onlineOrder = Array.from(dom.gridEl.querySelectorAll('.st-dock-slot')).map((s) => s.dataset.sig).filter(Boolean);
+  const onlineSet = new Set(onlineOrder);
+  let cursor = 0;
+  const merged = (state.order || []).map((sig) => (onlineSet.has(sig) ? onlineOrder[cursor++] : sig));
+  while (cursor < onlineOrder.length) {
+    merged.push(onlineOrder[cursor++]);
+  }
+  state.order = merged;
   saveState();
 }
 

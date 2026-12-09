@@ -47,6 +47,8 @@ export const externalEventCleanups = [];
 // 共享可变运行时标志
 export const runtime = {
   bootTime: 0,
+  restoreWindowUntil: 0,
+  preHidePrunedAfterTimeout: false,
   isCleanedUp: false,
   isBatchDocking: false,
   isOpen: false,
@@ -830,23 +832,32 @@ export function loadState() {
 
 export const state = loadState();
 
-export function updatePreHideStyles() {
+export function updatePreHideStyles({ onlyDocked = false } = {}) {
   try {
     const knownIds = new Set();
-    const allKnown = [...(state.order || []), ...(state.manualSelectors || [])];
-    for (const sig of allKnown) {
-      if (typeof sig !== 'string' || state.ignored.includes(sig)) continue;
-      // 仅提取明确带 #id 且非 Shadow Host 的顶层安全 ID（如 button#living-japan-open / div#st-chatu8-fab）
-      if (sig.startsWith('host#')) continue;
-      const m = sig.match(/#([A-Za-z_][A-Za-z0-9_-]{2,60})$/);
-      if (m && m[1] && !EXCLUDED_IDS.has(m[1])) {
-        knownIds.add(m[1]);
+    if (onlyDocked) {
+      for (const item of dockedItems.values()) {
+        const elId = item?.el?.id;
+        if (!item?.hostId && elId && /^[A-Za-z_][A-Za-z0-9_-]{2,60}$/.test(elId) && !EXCLUDED_IDS.has(elId)) {
+          knownIds.add(elId);
+        }
       }
-    }
-    for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
-      if (state.ignored.includes(sig) || !fp || fp.hostId) continue;
-      if (fp.elementId && /^[A-Za-z_][A-Za-z0-9_-]{2,60}$/.test(fp.elementId) && !EXCLUDED_IDS.has(fp.elementId)) {
-        knownIds.add(fp.elementId);
+    } else {
+      const allKnown = [...(state.order || []), ...(state.manualSelectors || [])];
+      for (const sig of allKnown) {
+        if (typeof sig !== 'string' || state.ignored.includes(sig)) continue;
+        // 仅提取明确带 #id 且非 Shadow Host 的顶层安全 ID（如 button#living-japan-open / div#st-chatu8-fab）
+        if (sig.startsWith('host#')) continue;
+        const m = sig.match(/#([A-Za-z_][A-Za-z0-9_-]{2,60})$/);
+        if (m && m[1] && !EXCLUDED_IDS.has(m[1])) {
+          knownIds.add(m[1]);
+        }
+      }
+      for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
+        if (state.ignored.includes(sig) || !fp || fp.hostId) continue;
+        if (fp.elementId && /^[A-Za-z_][A-Za-z0-9_-]{2,60}$/.test(fp.elementId) && !EXCLUDED_IDS.has(fp.elementId)) {
+          knownIds.add(fp.elementId);
+        }
       }
     }
     if (knownIds.size === 0) {
@@ -939,6 +950,12 @@ export function saveState(syncVars = true) {
 
 // ==================== 预设功能图标库 ====================
 
+let presetSvgUid = 0;
+function nextSvgId(prefix) {
+  presetSvgUid = (presetSvgUid + 1) % 1000000;
+  return `${prefix}_${presetSvgUid}`;
+}
+
 export const PRESET_ICONS = {
   music: {
     label: '黑胶唱片',
@@ -961,16 +978,17 @@ export const PRESET_ICONS = {
   book: {
     label: '翻开的书',
     render() {
+      const gid = nextSvgId('stBookBg');
       return `
         <div class="st-preset-icon st-preset-book" aria-hidden="true">
           <svg viewBox="0 0 44 44" width="42" height="42" fill="none">
             <defs>
-              <linearGradient id="stBookBg" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+              <linearGradient id="${gid}" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stop-color="#f7efe2"/>
                 <stop offset="100%" stop-color="#e8d6bc"/>
               </linearGradient>
             </defs>
-            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#stBookBg)"/>
+            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#${gid})"/>
             <path d="M22 14.5C19.2 12.6 14.8 12.2 10.5 13.4V29.8C14.8 28.6 19.2 29 22 31C24.8 29 29.2 28.6 33.5 29.8V13.4C29.2 12.2 24.8 12.6 22 14.5Z" fill="#fffdf9" stroke="#8b5e3c" stroke-width="1.8" stroke-linejoin="round"/>
             <path d="M22 14.5V31" stroke="#b38867" stroke-width="1.5" stroke-linecap="round"/>
             <path d="M13.8 17.5H18.5M13.8 21.2H18.5M13.8 24.8H17.2" stroke="#c4a484" stroke-width="1.4" stroke-linecap="round"/>
@@ -984,16 +1002,17 @@ export const PRESET_ICONS = {
   forum: {
     label: '社区论坛',
     render() {
+      const gid = nextSvgId('stForumBg');
       return `
         <div class="st-preset-icon" aria-hidden="true">
           <svg viewBox="0 0 44 44" width="42" height="42" fill="none">
             <defs>
-              <linearGradient id="stForumBg" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+              <linearGradient id="${gid}" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stop-color="#6b9cff"/>
                 <stop offset="100%" stop-color="#4e6ef2"/>
               </linearGradient>
             </defs>
-            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#stForumBg)"/>
+            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#${gid})"/>
             <path d="M11 15.5C11 13.567 12.567 12 14.5 12H26.5C28.433 12 30 13.567 30 15.5V22.5C30 24.433 28.433 26 26.5 26H19L14 29.8V26H14.5C12.567 26 11 24.433 11 22.5V15.5Z" fill="#ffffff"/>
             <circle cx="16.8" cy="19" r="1.5" fill="#4e6ef2"/>
             <circle cx="20.8" cy="19" r="1.5" fill="#4e6ef2"/>
@@ -1024,16 +1043,17 @@ export const PRESET_ICONS = {
   phone: {
     label: '手机终端',
     render() {
+      const gid = nextSvgId('stPhoneBg');
       return `
         <div class="st-preset-icon" aria-hidden="true">
           <svg viewBox="0 0 44 44" width="42" height="42" fill="none">
             <defs>
-              <linearGradient id="stPhoneBg" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+              <linearGradient id="${gid}" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stop-color="#e3eafc"/>
                 <stop offset="100%" stop-color="#c3d2f8"/>
               </linearGradient>
             </defs>
-            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#stPhoneBg)"/>
+            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#${gid})"/>
             <rect x="13.5" y="8.5" width="17" height="27" rx="4" fill="#23262f" stroke="#ffffff" stroke-width="1.6"/>
             <rect x="19" y="11" width="6" height="1.6" rx="0.8" fill="#525866"/>
             <circle cx="22" cy="32.2" r="1.2" fill="#9ca3af"/>
@@ -1045,16 +1065,17 @@ export const PRESET_ICONS = {
   game: {
     label: '娱乐游戏',
     render() {
+      const gid = nextSvgId('stGameBg');
       return `
         <div class="st-preset-icon" aria-hidden="true">
           <svg viewBox="0 0 44 44" width="42" height="42" fill="none">
             <defs>
-              <linearGradient id="stGameBg" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+              <linearGradient id="${gid}" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stop-color="#a18cd1"/>
                 <stop offset="100%" stop-color="#7668c7"/>
               </linearGradient>
             </defs>
-            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#stGameBg)"/>
+            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#${gid})"/>
             <path d="M14.5 16.5H29.5C32.2 16.5 34 18.8 33.4 21.8L32.4 26.6C32 28.5 29.8 29.4 28.3 28.2L25.8 26.2H18.2L15.7 28.2C14.2 29.4 12 28.5 11.6 26.6L10.6 21.8C10 18.8 11.8 16.5 14.5 16.5Z" fill="#ffffff"/>
             <path d="M16.5 19.6V23.4M14.6 21.5H18.4" stroke="#7668c7" stroke-width="1.7" stroke-linecap="round"/>
             <circle cx="26.5" cy="20.5" r="1.2" fill="#e86f8c"/>
@@ -1067,16 +1088,17 @@ export const PRESET_ICONS = {
   data: {
     label: '状态记忆',
     render() {
+      const gid = nextSvgId('stDataBg');
       return `
         <div class="st-preset-icon" aria-hidden="true">
           <svg viewBox="0 0 44 44" width="42" height="42" fill="none">
             <defs>
-              <linearGradient id="stDataBg" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+              <linearGradient id="${gid}" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stop-color="#56c7a8"/>
                 <stop offset="100%" stop-color="#2c9e84"/>
               </linearGradient>
             </defs>
-            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#stDataBg)"/>
+            <rect x="2" y="2" width="40" height="40" rx="12" fill="url(#${gid})"/>
             <ellipse cx="22" cy="14.5" rx="9.5" ry="3.8" fill="#ffffff"/>
             <path d="M12.5 14.5V21.5C12.5 23.6 16.75 25.3 22 25.3C27.25 25.3 31.5 23.6 31.5 21.5V14.5" stroke="#ffffff" stroke-width="2"/>
             <path d="M12.5 21.5V28.5C12.5 30.6 16.75 32.3 22 32.3C27.25 32.3 31.5 30.6 31.5 28.5V21.5" stroke="#ffffff" stroke-width="2"/>

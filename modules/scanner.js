@@ -29,8 +29,8 @@ import { updateCounts } from './ui.js';
 export { EXCLUDED_IDS };
 
 export const EXCLUDED_TAGS = new Set([
-  'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'IFRAME', 'HTML', 'HEAD', 'BODY', 'TEMPLATE',
-  'INPUT', 'TEXTAREA', 'SELECT', 'FORM', 'P', 'ARTICLE', 'PRE', 'CODE', 'DIALOG', 'AUDIO', 'VIDEO',
+  'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'HTML', 'HEAD', 'BODY', 'TEMPLATE',
+  'INPUT', 'TEXTAREA', 'SELECT', 'FORM', 'P', 'ARTICLE', 'PRE', 'CODE', 'DIALOG', 'AUDIO',
 ]);
 
 export const EXCLUDED_ROLES = new Set([
@@ -286,7 +286,13 @@ export function isSavedBallCoveredByDocked(sig, fp) {
 }
 
 export function hasPendingRememberedBalls() {
-  if (runtime.bootTime > 0 && Date.now() - runtime.bootTime > REMEMBERED_RESTORE_TIMEOUT_MS) {
+  const deadline = runtime.restoreWindowUntil || (runtime.bootTime > 0 ? runtime.bootTime + REMEMBERED_RESTORE_TIMEOUT_MS : 0);
+  if (deadline > 0 && Date.now() > deadline) {
+    // 恢复窗口超时后释放未命中的历史预隐藏 CSS 规则，防止升级后复用 ID 的第三方扩展界面被永久裁切隐身
+    if (!runtime.preHidePrunedAfterTimeout) {
+      runtime.preHidePrunedAfterTimeout = true;
+      updatePreHideStyles({ onlyDocked: true });
+    }
     return false;
   }
   const entries = Object.entries(state.savedBalls || {});
@@ -429,7 +435,8 @@ export function isTextHeavyContent(el) {
   const maxLen = hasVisualIcon(el) ? 48 : 26;
   if (visibleText.length > maxLen) return true;
   const withoutVer = visibleText.replace(/v?\d+(?:\.\d+)+/gi, '');
-  if (withoutVer.length > 8 && /[，。！？；：“”‘’…,.!?;]/.test(withoutVer)) return true;
+  // 仅拦截长句/段落标点，允许短状态条与播放器歌名中的逗号、冒号、点号（如 "HP: 100, MP: 80" / "song.mp3"）
+  if (withoutVer.length > 14 && /[。！？；“”‘’…!?]/.test(withoutVer)) return true;
   return false;
 }
 
@@ -832,7 +839,11 @@ export function classifyFloatingCandidate(el, inShadow = false, inheritedFixed =
   if (el.hidden) return null;
 
   const style = hostWin.getComputedStyle(el);
-  if (!inheritedFixed && style.position !== 'fixed') return null;
+  const isTopAbsFloating =
+    style.position === 'absolute' &&
+    el.parentElement &&
+    (el.parentElement === doc.body || el.parentElement === doc.documentElement || el.parentElement.id === 'sheld');
+  if (!inheritedFixed && style.position !== 'fixed' && !isTopAbsFloating) return null;
   if (inheritedFixed && !['fixed', 'absolute', 'relative', 'static'].includes(style.position)) return null;
   if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
     return null;
@@ -855,6 +866,8 @@ export function classifyFloatingCandidate(el, inShadow = false, inheritedFixed =
         el.tagName === 'A' ||
         el.tagName === 'IMG' ||
         el.tagName === 'CANVAS' ||
+        el.tagName === 'VIDEO' ||
+        el.tagName === 'IFRAME' ||
         el.getAttribute('role') === 'button' ||
         style.cursor === 'pointer' ||
         style.cursor === 'grab' ||
@@ -972,32 +985,38 @@ export function inspectContainerElement(el) {
     try {
       hostIsFixed = hostWin.getComputedStyle(el).position === 'fixed';
     } catch (_) {}
-    const shadowChildren = Array.from(el.shadowRoot.children || []);
-    for (const sc of shadowChildren) {
-      if (isElParked(sc)) continue;
-      const info = classifyFloatingCandidate(sc, true, hostIsFixed);
-      if (info) {
-        dockElement(sc, false, { ...info, hostId });
-      } else if (hostIsFixed && !isHardForbiddenZone(sc) && sc.children && sc.children.length > 0 && sc.children.length <= 25) {
-        for (const gsc of Array.from(sc.children)) {
-          if (isElParked(gsc)) continue;
-          const gInfo = classifyFloatingCandidate(gsc, true, true);
-          if (gInfo) {
-            dockElement(gsc, false, { ...gInfo, hostId });
-          } else if (state.manualSelectors.length > 0 && !isForbiddenZone(gsc)) {
-            const gSig = getElementSignature(gsc, hostId);
-            if (state.manualSelectors.includes(gSig) && isCandidateVisible(gsc)) {
-              dockElement(gsc, true, { hostId });
-            }
+    // 递归探测 ShadowRoot 内最多 4 层（带 40 节点预算），兼容非 fixed 宿主的 Web Component / React / Vue 扩展
+    const budget = { count: 0, max: 40 };
+    const walkShadow = (nodes, depth, inheritedFixed) => {
+      if (depth > 4 || budget.count >= budget.max) return;
+      for (const sc of Array.from(nodes || [])) {
+        if (budget.count >= budget.max) break;
+        if (!sc || sc.nodeType !== 1 || isElParked(sc) || EXCLUDED_TAGS.has(sc.tagName)) continue;
+        budget.count++;
+        const info = classifyFloatingCandidate(sc, true, inheritedFixed);
+        if (info) {
+          dockElement(sc, false, { ...info, hostId });
+          continue;
+        }
+        if (state.manualSelectors.length > 0 && !isForbiddenZone(sc)) {
+          const sSig = getElementSignature(sc, hostId);
+          if (state.manualSelectors.includes(sSig) && isCandidateVisible(sc)) {
+            dockElement(sc, true, { hostId });
+            continue;
           }
         }
-      } else if (state.manualSelectors.length > 0 && !isForbiddenZone(sc)) {
-        const sSig = getElementSignature(sc, hostId);
-        if (state.manualSelectors.includes(sSig) && isCandidateVisible(sc)) {
-          dockElement(sc, true, { hostId });
+        if (!isHardForbiddenZone(sc) && sc.children && sc.children.length > 0 && sc.children.length <= 25) {
+          let childInherited = inheritedFixed;
+          if (!childInherited) {
+            try {
+              childInherited = isTransparentWrapper(sc) && hostWin.getComputedStyle(sc).position === 'fixed';
+            } catch (_) {}
+          }
+          walkShadow(sc.children, depth + 1, childInherited);
         }
       }
-    }
+    };
+    walkShadow(el.shadowRoot.children, 0, hostIsFixed);
     return;
   }
 

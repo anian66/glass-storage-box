@@ -124,7 +124,19 @@ export function watchDockedContainer(el) {
   if (containerObservers.has(parent)) return;
   try {
     const hostId = parent.host ? parent.host.id || '' : '';
+    let winStart = 0;
+    let hitCount = 0;
     const obs = new MutationObserver((mutations) => {
+      if (runtime.isCleanedUp || runtime.isInternalReparenting) return;
+      const now = Date.now();
+      if (now - winStart > 500) {
+        winStart = now;
+        hitCount = 1;
+      } else if (++hitCount > 12) {
+        try { obs.disconnect(); } catch (_) {}
+        containerObservers.delete(parent);
+        return;
+      }
       for (const m of mutations) {
         if (!m.addedNodes || m.addedNodes.length === 0) continue;
         for (const added of m.addedNodes) {
@@ -437,12 +449,20 @@ export function shouldUseNativeReparent(el, sig, hostId = '', isIsland = false, 
 
   // Shadow DOM 节点不可跨根直移（会丢失 Shadow 内部样式表）
   if (hostId || (el.getRootNode && el.getRootNode() !== doc)) return false;
-  // Canvas / Video 像素级桌宠（如 st-chatu8-fab 视频模式外壳带 pointer-events: none）必须保持镜像代理
-  if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO') return false;
-  if (el.querySelector && el.querySelector('video, canvas')) return false;
+  // Canvas / Video / Iframe 像素级桌宠或嵌入式窗口必须保持镜像代理（直移进 46px 槽位会裁切或重载 iframe）
+  if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO' || el.tagName === 'IFRAME') return false;
+  if (el.querySelector && el.querySelector('video, canvas, iframe')) return false;
 
   // 球与面板合一的复合容器不可直移，防止弹出面板被 46px 图标格裁切（优先于旧配置）
   if (hasEmbeddedPopupOrPanel(el)) return false;
+  // 若节点内部藏有当前不可见的子菜单/容器（常见点击后原地展开），保守使用镜像模式防止被槽位 overflow:hidden 与 transform 裁切
+  try {
+    const hiddenSub = el.querySelector?.('div, section, ul, nav, aside');
+    if (hiddenSub) {
+      const hcs = hostWin.getComputedStyle(hiddenSub);
+      if (hcs && (hcs.display === 'none' || hcs.visibility === 'hidden')) return false;
+    }
+  } catch (_) {}
 
   // 硬护栏（不可被用户模式绕过）：React / Vue / Svelte / Angular 等 VDOM 托管节点严禁直移，防止框架 removeChild 崩溃
   if (hasFrameworkVdomMarker(el)) return false;
@@ -747,7 +767,12 @@ export function clonePseudoElement(srcEl, pseudoName) {
     span.style.lineHeight = ps.lineHeight;
     span.style.visibility = 'visible';
     span.style.opacity = '1';
-    if (hasBg) {
+    const isSafeBgImage = (bgVal) => {
+      if (!bgVal || bgVal === 'none') return false;
+      const urls = [...String(bgVal).matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/gi)];
+      return urls.every((m) => isSafeImageUrl(m[1]));
+    };
+    if (hasBg && isSafeBgImage(ps.backgroundImage)) {
       span.style.display = 'inline-block';
       span.style.width = ps.width !== 'auto' ? ps.width : '100%';
       span.style.height = ps.height !== 'auto' ? ps.height : '100%';
@@ -961,6 +986,10 @@ export function cloneNodeWithStyles(srcNode, depth = 0, budget = { count: 0, max
     try {
       const val = cs[prop];
       if (val && val !== 'none' && val !== 'normal' && val !== 'auto') {
+        if (prop === 'backgroundImage') {
+          const urls = [...String(val).matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/gi)];
+          if (urls.some((m) => !isSafeImageUrl(m[1]))) continue;
+        }
         clone.style[prop] = val;
       }
     } catch (_) {}
@@ -1047,10 +1076,9 @@ export function renderItemIcon(item) {
     }
   }
 
-  stageEl.innerHTML = '';
-
   const customImgUrl = resolveItemCustomIconUrl(sig, custom);
   if (custom && custom.type === 'image' && customImgUrl) {
+    stageEl.innerHTML = '';
     const img = doc.createElement('img');
     img.className = 'st-dock-custom-img';
     img.src = customImgUrl;
@@ -1092,6 +1120,7 @@ export function renderItemIcon(item) {
     }
 
     if (mirror) {
+      stageEl.innerHTML = '';
       const maxBox = 44;
       const scale = Math.min(maxBox / origW, maxBox / origH, 1);
       const wrap = doc.createElement('div');
@@ -1232,7 +1261,21 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
   const dispatched = [];
   const checkEl = ownerEl || target;
   const beforeExpanded = checkEl ? isElementExpandedPanel(checkEl) : false;
-  const beforeBodyChildCount = doc.body ? doc.body.children.length : 0;
+  const beforeAriaExpanded = target?.getAttribute?.('aria-expanded') || checkEl?.getAttribute?.('aria-expanded') || '';
+  const countVisibleDialogs = () => {
+    try {
+      let c = 0;
+      for (const n of doc.querySelectorAll('[role="dialog"], [aria-modal="true"], .modal, .drawer')) {
+        if (n.id === 'st-glass-dock-root') continue;
+        const cs = hostWin.getComputedStyle(n);
+        if (cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0) c++;
+      }
+      return c;
+    } catch (_) {
+      return 0;
+    }
+  };
+  const beforeDialogs = isTouchInput ? countVisibleDialogs() : 0;
 
   let pointerHandled = false;
   if (typeof hostWin.PointerEvent === 'function') {
@@ -1265,9 +1308,10 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
         if (!notPrevented || endEv.defaultPrevented) {
           touchHandled = true;
         }
-        const afterBodyChildCount = doc.body ? doc.body.children.length : 0;
         const afterExpanded = checkEl ? isElementExpandedPanel(checkEl) : false;
-        if (afterBodyChildCount !== beforeBodyChildCount || afterExpanded !== beforeExpanded) {
+        const afterAriaExpanded = target?.getAttribute?.('aria-expanded') || checkEl?.getAttribute?.('aria-expanded') || '';
+        const afterDialogs = countVisibleDialogs();
+        if (afterExpanded !== beforeExpanded || afterAriaExpanded !== beforeAriaExpanded || afterDialogs !== beforeDialogs) {
           touchTriggeredChange = true;
         }
       } catch (_) {}
@@ -1316,9 +1360,10 @@ export function unlockPointerForDispatch(el) {
     } else {
       el.style.removeProperty('pointer-events');
     }
-    // 派发期间仅靠内联 clip-path 保持视觉隐身防闪烁，同时让 pointer-events 100% 恢复正常
-    el.style.setProperty('clip-path', 'inset(100%)', 'important');
-    el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+    // 派发期间临时移除 clip-path 并改用 opacity:0 保持视觉无闪烁，确保第三方脚本内的 document.elementFromPoint() 能正确命中目标
+    el.style.removeProperty('clip-path');
+    el.style.removeProperty('-webkit-clip-path');
+    el.style.setProperty('opacity', '0', 'important');
   } catch (_) {}
 }
 
@@ -1396,6 +1441,7 @@ export function triggerOriginalElement(item, pointerType = '') {
 
     const finishParking = () => {
       item.isDispatchingClick = false;
+      try { el.style.removeProperty('opacity'); } catch (_) {}
       if (isElementExpandedPanel(el)) {
         item.expandedOpen = true;
         item.collapseMissCount = 0;
@@ -1537,6 +1583,15 @@ export function dockElement(el, forceManual = false, meta = {}) {
       const oldEl = prev.el;
       if (oldEl) {
         removeDragNeutralizer(oldEl);
+        const oldRec = nativeReparentMetaMap.get(oldEl);
+        if (oldEl.isConnected && (!prev.stageEl || !prev.stageEl.contains(oldEl)) && oldRec?.savedProps) {
+          try {
+            for (const [prop, info] of Object.entries(oldRec.savedProps)) {
+              if (info.val) oldEl.style.setProperty(prop, info.val, info.prio);
+              else oldEl.style.removeProperty(prop);
+            }
+          } catch (_) {}
+        }
         nativeReparentMetaMap.delete(oldEl);
         try { oldEl.removeAttribute('data-st-dock-reparented'); } catch (_) {}
         try { delete oldEl.dataset.stDockSig; } catch (_) {}
@@ -1676,8 +1731,8 @@ export function dockElement(el, forceManual = false, meta = {}) {
         targetId: item.el?.id || '',
         newRuntimeErrors: diagRuntimeErrors.length - errBefore,
       };
-      // 若原生直移节点点击后在自身内部展开成了大面板，自动切换为镜像代理并放行原位显示，避免被 46px 槽位/收起面板裁切
-      setManagedTimeout(() => {
+      // 若原生直移节点点击后在自身内部展开成了大面板，在 120ms 与 320ms 双窗口检测并自动切换为镜像代理，避免动画延迟漏检
+      const checkReparentExpanded = () => {
         if (runtime.isCleanedUp || !item.el || !item.el.isConnected || item.dockMode !== 'reparent') return;
         if (isElementExpandedPanel(item.el)) {
           switchItemDockMode(item, 'mirror');
@@ -1686,9 +1741,11 @@ export function dockElement(el, forceManual = false, meta = {}) {
           item.expandGraceUntil = Date.now() + 900;
           unparkEl(item.el);
         }
-      }, 120);
+      };
+      setManagedTimeout(checkReparentExpanded, 120);
+      setManagedTimeout(checkReparentExpanded, 320);
       if (state.autoCollapse) {
-        setManagedTimeout(() => { if (!runtime.isCleanedUp) setPanelOpen(false); }, 20);
+        setManagedTimeout(() => { if (!runtime.isCleanedUp) setPanelOpen(false); }, 60);
       }
       return;
     }

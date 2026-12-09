@@ -30,6 +30,7 @@ import {
   iconDataUrlCache,
   hydrateStateFromScriptVars,
   hydrateAndMigrateIconsFromIdb,
+  REMEMBERED_RESTORE_TIMEOUT_MS,
   saveState,
   updatePreHideStyles,
   onTrackPointerType,
@@ -121,10 +122,7 @@ export function cleanup() {
     try { offFn(); } catch (_) {}
   }
   externalEventCleanups.length = 0;
-  if (runtime.uiAbortController) {
-    try { runtime.uiAbortController.abort(); } catch (_) {}
-    runtime.uiAbortController = null;
-  }
+  runtime.uiAbortController = null;
 
   // 修复：彻底清理拖拽排序期间绑定在 hostWin 上的监听器与幽灵节点
   cancelSortDrag();
@@ -199,11 +197,8 @@ export function cleanup() {
 export function init() {
   runtime.isCleanedUp = false;
   runtime.bootTime = Date.now();
-  try {
-    runtime.uiAbortController = typeof AbortController === 'function' ? new AbortController() : null;
-  } catch (_) {
-    runtime.uiAbortController = null;
-  }
+  runtime.restoreWindowUntil = runtime.bootTime + REMEMBERED_RESTORE_TIMEOUT_MS;
+  runtime.preHidePrunedAfterTimeout = false;
 
   hydrateStateFromScriptVars();
   saveState(false);
@@ -259,6 +254,9 @@ export function init() {
   const onTavernLifecycleEvent = () => {
     if (runtime.isCleanedUp) return;
     runtime.cachedScriptMeta = null;
+    // 切换角色/更新扩展设置时重新开启 60s 恢复窗口，避免晚加载扩展或角色专属脚本因超时失明
+    runtime.restoreWindowUntil = Date.now() + REMEMBERED_RESTORE_TIMEOUT_MS;
+    runtime.preHidePrunedAfterTimeout = false;
     if (hasPendingRememberedBalls()) restoreRememberedBalls();
     if (shouldAutoDiscover()) scheduleScan(120);
   };
@@ -376,23 +374,40 @@ export function init() {
     }
   };
 
-  // 短生命周期监听（45s），到期或销毁时立即从 extraObservers Set 中移除，杜绝内存泄漏
+  // 短生命周期监听（30s + 频率与节点数双重熔断），防止第三方高频渲染容器拖死主线程
   const watchExtensionRoot = (rootNode) => {
     if (!rootNode || rootNode.nodeType !== 1 || rootNode.id === ROOT_ID) return;
     if (watchedExtRoots.has(rootNode) || isHardForbiddenZone(rootNode)) return;
     if (rootNode.id === 'sheld' || rootNode.id === 'chat' || rootNode.id === 'movingDivs') return;
+    // 跳过已包含大量节点的既有大面板/页面主容器，避免挂上高开销 subtree 监听
+    if (rootNode.childElementCount > 40) return;
     watchedExtRoots.add(rootNode);
     try {
+      let winStart = 0;
+      let hitCount = 0;
       const obs = new MutationObserver((muts) => {
         if (runtime.isCleanedUp || !rootNode.isConnected) {
           try { obs.disconnect(); } catch (_) {}
           extraObservers.delete(obs);
           return;
         }
+        if (runtime.isInternalReparenting) return;
+        const now = Date.now();
+        if (now - winStart > 500) {
+          winStart = now;
+          hitCount = 1;
+        } else if (++hitCount > 24) {
+          // 500ms 内高频变动超过 24 次，自动熔断防止手机端卡死
+          try { obs.disconnect(); } catch (_) {}
+          extraObservers.delete(obs);
+          return;
+        }
+        let inspectedInBatch = 0;
         for (const m of muts) {
           if (!m.addedNodes) continue;
           for (const added of m.addedNodes) {
             if (!added || added.nodeType !== 1) continue;
+            if (++inspectedInBatch > 40) return;
             tryImmediateRebind(added);
             if (shouldAutoDiscover()) {
               queueIncrementalInspect(added);
@@ -407,7 +422,7 @@ export function init() {
       setManagedTimeout(() => {
         try { obs.disconnect(); } catch (_) {}
         extraObservers.delete(obs);
-      }, 45000);
+      }, 30000);
     } catch (_) {}
   };
 
@@ -422,10 +437,9 @@ export function init() {
         for (const added of m.addedNodes) {
           if (!added || added.nodeType !== 1 || added.id === ROOT_ID) continue;
           tryImmediateRebind(added);
-          if (autoMode) {
-            queueIncrementalInspect(added);
-            watchExtensionRoot(added);
-          } else if (pendingRemembered) {
+          // 对新挂载到顶层的扩展/脚本容器始终做一次轻量增量探测，避免默认 rememberOnlyMode 下新装插件彻底无法自动收纳
+          queueIncrementalInspect(added);
+          if (autoMode || pendingRemembered) {
             watchExtensionRoot(added);
           }
         }
@@ -480,11 +494,8 @@ export function init() {
     }
   }
 
-  if (shouldAutoDiscover() || hasPendingRememberedBalls()) {
-    for (const existingChild of Array.from(doc.body.children || [])) {
-      watchExtensionRoot(existingChild);
-    }
-  }
+  // 不再无差别给 doc.body 所有既有子元素挂 subtree:true 监听（极易与第三方重绘面板冲突卡死）；
+  // 既有元素已由启动时的 restoreRememberedBalls / scanFloatingElements 覆盖，仅监听后续新挂载的扩展根节点。
 
   const hadConnectedFrame = Boolean(myFrame && myFrame.isConnected && myFrame.parentNode);
   if (hadConnectedFrame) {
