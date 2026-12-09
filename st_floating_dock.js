@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.2 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.0.3 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,19 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.2';
+  const SCRIPT_VERSION = '2.0.3';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.3',
+      date: '2026-12-09',
+      items: [
+        '【彻底修复盒内功能无法打开】修复停泊态 pointer-events: none 导致 resolveClickTarget 误把点击重定向到父容器的致命问题；触发点击期间同步临时恢复 pointer-events 并补全移动端 mousedown/mouseup/click 完整事件链；优化原生直移拖拽拦截阈值（>6px 才拦截），避免微抖吞点击。',
+        '【彻底修复刷新后扩展掉出收纳盒】指纹引擎新增图标特征（imgToken）、拆分稳定类名降级匹配、无 ID Shadow DOM 遍历与签名漂移复用（preferredSig），并移除心跳 30 轮后放弃恢复的硬限制，晚加载与动态类名扩展刷新后也能持续自动归位。',
+        '【彻底消除使用中反复闪烁】重构样式守护与展开判定：watchDockedElementStyle 发现节点已展开时立即放行而非反手强行隐藏；为面板展开/收起加入保护窗口与 2 次连续防抖确认，彻底消除插件动画或切标签时的闪现与打架。',
+      ],
+    },
     {
       version: '2.0.2',
       date: '2026-12-09',
@@ -1037,15 +1046,25 @@
         if (isCleanedUp || !el.isConnected) return;
         const sig = el.dataset?.stDockSig;
         const item = sig ? dockedItems.get(sig) : null;
-        if (!item || item.el !== el || item.expandedOpen) return;
+        if (!item || item.el !== el || item.expandedOpen || item.isDispatchingClick) return;
+        // 若插件正在把原节点自身展开为大面板，立即放行显示而不是反手重新隐藏（根治使用中闪烁）
+        if (isElementExpandedPanel(el)) {
+          item.expandedOpen = true;
+          item.collapseMissCount = 0;
+          item.expandGraceUntil = Date.now() + 900;
+          unparkEl(el);
+          return;
+        }
         const curClip = el.style?.getPropertyValue?.('clip-path') || '';
         const curPrio = el.style?.getPropertyPriority?.('clip-path') || '';
         if (curClip !== 'inset(100%)' || curPrio !== 'important' || el.getAttribute('data-st-dock-parked') !== '1') {
+          el.removeAttribute('data-st-dock-open');
           el.classList.add('st-dock-parked');
           el.setAttribute('data-st-dock-parked', '1');
           try {
             el.style.setProperty('clip-path', 'inset(100%)', 'important');
             el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+            el.style.setProperty('pointer-events', 'none', 'important');
           } catch (_) {}
         }
       });
@@ -1238,7 +1257,18 @@
     } catch (_) {}
 
     let pointerActive = false;
-    const onDown = () => { pointerActive = true; };
+    let downX = 0;
+    let downY = 0;
+    const getPt = (e) => {
+      const t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
+      return { x: Number(t?.clientX) || 0, y: Number(t?.clientY) || 0 };
+    };
+    const onDown = (e) => {
+      pointerActive = true;
+      const pt = getPt(e);
+      downX = pt.x;
+      downY = pt.y;
+    };
     const onUp = () => { pointerActive = false; };
     const onBlockDrag = (e) => {
       if (e.type === 'dragstart') {
@@ -1247,7 +1277,10 @@
         return;
       }
       if (pointerActive) {
-        e.stopPropagation();
+        const pt = getPt(e);
+        if (Math.hypot(pt.x - downX, pt.y - downY) > 6) {
+          e.stopPropagation();
+        }
       }
     };
 
@@ -1493,44 +1526,80 @@
     return s.replace(/([\\!"#$%&'()*+,./:;<=>?@[\]^`{|}~\s])/g, '\\$1');
   }
 
+  const GENERIC_UTILITY_CLASS_RE = /^(fixed|absolute|relative|sticky|flex|inline-flex|grid|block|inline-block|hidden|visible|rounded|rounded-.*|shadow|shadow-.*|border|border-.*|bg-.*|text-.*|p-\d.*|px-.*|py-.*|m-\d.*|w-\d.*|h-\d.*|z-\d.*|items-.*|justify-.*|gap-.*|cursor-.*|transition.*|duration-.*|opacity-.*|fa|fas|far|fab|fa-solid|fa-regular|fa-brands|btn|button|icon|menu_button)$/i;
+
+  function extractElementImgToken(el) {
+    try {
+      const img = el.tagName === 'IMG' ? el : el.querySelector?.('img');
+      if (!img) return '';
+      const src = String(img.getAttribute('src') || img.currentSrc || '');
+      if (!src) return '';
+      if (src.startsWith('data:')) return src.slice(0, 48);
+      const extMatch = src.match(/\/scripts\/extensions\/(?:third-party\/)?([^?#]+)/i);
+      if (extMatch && extMatch[1]) return extMatch[1].slice(0, 80);
+      return src.split('?')[0].split('/').slice(-2).join('/').slice(0, 64);
+    } catch (_) {
+      return '';
+    }
+  }
+
   function buildBallFingerprint(el, sig, hostId = '', sourceType = 'extension') {
     if (!el || el.nodeType !== 1) return null;
     const scriptId = el.getAttribute('script_id') || el.closest?.('[script_id]')?.getAttribute?.('script_id') || '';
     const elementId = el.id || '';
     const classes = Array.from(el.classList || [])
       .filter((c) => c && !c.startsWith('st-dock-') && !/^(active|open|hover|focus|show|hide|visible|hidden|dragging|is-)/i.test(c))
-      .slice(0, 3);
-    const classSelector = classes.length > 0 ? `.${classes.map(cssEscapeSimple).join('.')}` : '';
+      .slice(0, 5);
+    const stableClasses = classes.filter((c) => !GENERIC_UTILITY_CLASS_RE.test(c)).slice(0, 3);
+    const chosenClasses = stableClasses.length > 0 ? stableClasses : classes.slice(0, 3);
+    const classSelector = chosenClasses.length > 0 ? `.${chosenClasses.map(cssEscapeSimple).join('.')}` : '';
     const title = (el.getAttribute('title') || el.getAttribute('aria-label') || (el.textContent || '').trim().slice(0, 24) || '').trim();
+    const imgToken = extractElementImgToken(el);
     return {
       sig,
+      tag: el.tagName.toLowerCase(),
       scriptId,
       elementId,
+      classes: chosenClasses,
       classSelector,
       title,
+      imgToken,
       hostId: hostId || '',
       sourceType: sourceType || 'extension',
     };
   }
 
+  function findInShadowRoot(sr, fp, hostId) {
+    if (!sr) return null;
+    if (fp.elementId) {
+      const byId = sr.getElementById ? sr.getElementById(fp.elementId) : sr.querySelector(`#${cssEscapeSimple(fp.elementId)}`);
+      if (byId && !isHardForbiddenZone(byId)) return byId;
+    }
+    if (fp.classSelector) {
+      try {
+        const list = Array.from(sr.querySelectorAll(fp.classSelector)).filter((n) => !isHardForbiddenZone(n));
+        if (list.length === 1) return list[0];
+        for (const cand of list) {
+          if (getElementSignature(cand, hostId) === fp.sig) return cand;
+        }
+      } catch (_) {}
+    }
+    for (const sc of Array.from(sr.children || [])) {
+      if (getElementSignature(sc, hostId) === fp.sig) return sc;
+      for (const gsc of Array.from(sc.children || [])) {
+        if (getElementSignature(gsc, hostId) === fp.sig) return gsc;
+      }
+    }
+    return null;
+  }
+
   function findElementByFingerprint(fp) {
     if (!fp) return null;
-    // 1. Shadow DOM 宿主直查
+    // 1. Shadow DOM 宿主直查（含已知 hostId 及无 ID Shadow 宿主兜底扫描）
     if (fp.hostId) {
       const host = doc.getElementById(fp.hostId);
-      const sr = host && host.shadowRoot;
-      if (!sr) return null;
-      if (fp.elementId) {
-        const byId = sr.getElementById ? sr.getElementById(fp.elementId) : sr.querySelector(`#${cssEscapeSimple(fp.elementId)}`);
-        if (byId && !isHardForbiddenZone(byId)) return byId;
-      }
-      for (const sc of Array.from(sr.children || [])) {
-        if (getElementSignature(sc, fp.hostId) === fp.sig) return sc;
-        for (const gsc of Array.from(sc.children || [])) {
-          if (getElementSignature(gsc, fp.hostId) === fp.sig) return gsc;
-        }
-      }
-      return null;
+      const found = findInShadowRoot(host && host.shadowRoot, fp, fp.hostId);
+      if (found) return found;
     }
 
     // 2. 精确 ID 直查（O(1)）
@@ -1547,24 +1616,65 @@
       } catch (_) {}
     }
 
-    // 4. 稳定类名选择器 + 签名/标题校验
+    // 4. 稳定类名选择器（完整组合 -> 单类名逐级降级）+ 签名/标题/图标校验
+    const matchFromList = (list) => {
+      if (list.length === 0) return null;
+      if (list.length === 1) return list[0];
+      for (const cand of list) {
+        if (getElementSignature(cand) === fp.sig) return cand;
+      }
+      if (fp.imgToken) {
+        for (const cand of list) {
+          if (extractElementImgToken(cand) === fp.imgToken) return cand;
+        }
+      }
+      if (fp.title) {
+        for (const cand of list) {
+          const ct = (cand.getAttribute('title') || cand.getAttribute('aria-label') || (cand.textContent || '').trim()).trim();
+          if (ct && (ct === fp.title || ct.startsWith(fp.title.slice(0, 8)))) return cand;
+        }
+      }
+      return null;
+    };
+
     if (fp.classSelector) {
       try {
-        const list = Array.from(doc.querySelectorAll(fp.classSelector)).filter((n) => !isHardForbiddenZone(n));
-        if (list.length === 1) return list[0];
-        for (const cand of list) {
-          if (getElementSignature(cand) === fp.sig) return cand;
-        }
-        if (fp.title) {
-          for (const cand of list) {
-            const ct = (cand.getAttribute('title') || cand.getAttribute('aria-label') || (cand.textContent || '').trim()).trim();
-            if (ct && ct === fp.title) return cand;
+        const list = Array.from(doc.querySelectorAll(fp.classSelector)).filter((n) => !isHardForbiddenZone(n) && !isElParked(n));
+        const hit = matchFromList(list);
+        if (hit) return hit;
+      } catch (_) {}
+    }
+
+    if (Array.isArray(fp.classes) && fp.classes.length > 0) {
+      for (const cls of fp.classes) {
+        if (!cls || GENERIC_UTILITY_CLASS_RE.test(cls)) continue;
+        try {
+          const list = Array.from(doc.querySelectorAll(`.${cssEscapeSimple(cls)}`)).filter((n) => !isHardForbiddenZone(n) && !isElParked(n));
+          const hit = matchFromList(list);
+          if (hit) return hit;
+        } catch (_) {}
+      }
+    }
+
+    // 5. 图标资源特征匹配（针对无 ID / 无 title / 动态类名的扩展悬浮球）
+    if (fp.imgToken && !fp.imgToken.startsWith('data:')) {
+      try {
+        const imgs = doc.querySelectorAll('img[src]');
+        for (const img of imgs) {
+          if (isHardForbiddenZone(img)) continue;
+          const owner = promoteToClickableFloatingOwner(img);
+          if (!owner || isHardForbiddenZone(owner) || isElParked(owner)) continue;
+          if (extractElementImgToken(owner) === fp.imgToken) {
+            const pos = hostWin.getComputedStyle(owner).position;
+            if (pos === 'fixed' || pos === 'sticky' || (owner.parentElement && hostWin.getComputedStyle(owner.parentElement).position === 'fixed')) {
+              return owner;
+            }
           }
         }
       } catch (_) {}
     }
 
-    // 5. 动态 ID / 哈希类名插件兜底：按稳定 title / aria-label 在常见浮动候选元素中匹配
+    // 6. 动态 ID / 哈希类名插件兜底：按稳定 title / aria-label 匹配
     if (fp.title && fp.title.length >= 2) {
       try {
         const escapedTitle = cssEscapeSimple(fp.title);
@@ -1578,6 +1688,16 @@
         }
       } catch (_) {}
     }
+
+    // 7. 无 ID 的 Shadow DOM 宿主兜底遍历
+    try {
+      for (const child of Array.from(doc.body?.children || [])) {
+        if (child && child.shadowRoot && child.id !== ROOT_ID) {
+          const found = findInShadowRoot(child.shadowRoot, fp, child.id || '');
+          if (found) return found;
+        }
+      }
+    } catch (_) {}
 
     return null;
   }
@@ -1604,7 +1724,7 @@
         if (!fp || state.ignored.includes(sig) || dockedItems.has(sig)) continue;
         const found = findElementByFingerprint(fp);
         if (found && found.isConnected && !isElParked(found) && found.getAttribute('data-st-dock-reparented') !== '1') {
-          const ok = dockElement(found, false, { hostId: fp.hostId || '', forceSourceType: fp.sourceType || '', fromRestore: true });
+          const ok = dockElement(found, false, { hostId: fp.hostId || '', forceSourceType: fp.sourceType || '', fromRestore: true, preferredSig: sig });
           if (!ok && !dockedItems.has(sig)) pending++;
         } else {
           pending++;
@@ -2059,16 +2179,29 @@
   }
 
   function syncExpandedStates() {
+    const now = Date.now();
     for (const item of dockedItems.values()) {
       if (item.dockMode === 'reparent') continue;
       const { el } = item;
-      if (!el || !el.isConnected) continue;
+      if (!el || !el.isConnected || item.isDispatchingClick) continue;
       const expanded = isElementExpandedPanel(el);
-      if (expanded && !item.expandedOpen) {
-        item.expandedOpen = true;
-        unparkEl(el);
-      } else if (!expanded && (item.expandedOpen || !isElParked(el))) {
-        item.expandedOpen = false;
+      if (expanded) {
+        item.collapseMissCount = 0;
+        if (!item.expandedOpen) {
+          item.expandedOpen = true;
+          item.expandGraceUntil = now + 900;
+          unparkEl(el);
+        }
+      } else if (item.expandedOpen) {
+        // 保护期内不提前收起，且需连续 2 轮确认才重新停泊，防止插件切换标签/动画瞬间闪烁
+        if (item.expandGraceUntil && now < item.expandGraceUntil) continue;
+        item.collapseMissCount = (item.collapseMissCount || 0) + 1;
+        if (item.collapseMissCount >= 2) {
+          item.expandedOpen = false;
+          item.collapseMissCount = 0;
+          parkEl(el);
+        }
+      } else if (!isElParked(el)) {
         parkEl(el);
       }
     }
@@ -2445,13 +2578,16 @@
 
   function resolveClickTarget(el) {
     if (!el) return el;
-    try {
-      const cs = hostWin.getComputedStyle(el);
-      if (cs && cs.pointerEvents === 'none' && el.parentElement && el.parentElement !== doc.body) {
-        const pcs = hostWin.getComputedStyle(el.parentElement);
-        if (pcs && pcs.pointerEvents !== 'none') return el.parentElement;
-      }
-    } catch (_) {}
+    // 若元素处于收纳盒停泊态（由收纳盒施加的 pointer-events: none），绝不能因此错误跳转到父容器！
+    if (!isElParked(el)) {
+      try {
+        const cs = hostWin.getComputedStyle(el);
+        if (cs && cs.pointerEvents === 'none' && el.parentElement && el.parentElement !== doc.body) {
+          const pcs = hostWin.getComputedStyle(el.parentElement);
+          if (pcs && pcs.pointerEvents !== 'none') return el.parentElement;
+        }
+      } catch (_) {}
+    }
     if (el.tagName === 'BUTTON' || el.tagName === 'A') return el;
     const innerBtn = el.querySelector('button:not([disabled]), a[href], [role="button"]');
     if (innerBtn && isCandidateVisible(innerBtn)) return innerBtn;
@@ -2545,14 +2681,11 @@
       } catch (_) {}
     }
 
-    // 移动端若 touchend 或 pointerup 已被插件消费并阻止默认行为，不再重复补发 click（避免瞬间打开又关闭）
+    // 完整派发 mousedown/mouseup/click（兼容移动端同样监听鼠标点击事件的酒馆插件）；仅在 touchend 已直接消费且无 click 监听特征时跳过
     let clickPrevented = false;
-    const shouldFireClick = !touchHandled && !pointerHandled;
-    if (shouldFireClick || (!touchHandled && hasFrameworkClickProps(target))) {
-      if (!isTouchEnv) {
-        try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); } catch (_) {}
-        try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); } catch (_) {}
-      }
+    if (!touchHandled || hasFrameworkClickProps(target)) {
+      try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); } catch (_) {}
+      try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); } catch (_) {}
       try {
         const clickEv = new hostWin.MouseEvent('click', baseOpts);
         const ok = target.dispatchEvent(clickEv);
@@ -2575,6 +2708,18 @@
     let target = el;
     let cx = 20;
     let cy = 20;
+
+    // 派发点击期间临时恢复 pointer-events（保持 clip-path 隐藏防闪烁），确保插件内部点击判定 100% 生效
+    item.isDispatchingClick = true;
+    const prevPe = savedInlineClipMap.get(el);
+    try {
+      if (prevPe && prevPe.pe) {
+        el.style.setProperty('pointer-events', prevPe.pe, prevPe.pePrio);
+      } else {
+        el.style.removeProperty('pointer-events');
+      }
+      el.classList.remove('st-dock-parked');
+    } catch (_) {}
 
     try {
       const beforeSleep = snapshotEdgeSleepState(el);
@@ -2619,20 +2764,31 @@
         }
       }
     } finally {
+      item.isDispatchingClick = false;
       const checkPark = () => {
         if (isCleanedUp || !el.isConnected) return;
         if (isElementExpandedPanel(el)) {
           item.expandedOpen = true;
+          item.collapseMissCount = 0;
+          item.expandGraceUntil = Date.now() + 900;
           unparkEl(el);
-        } else {
-          item.expandedOpen = false;
+        } else if (!item.expandedOpen) {
           parkEl(el);
         }
       };
+      // 同步立即判定一次：若点击同步展开了面板立刻放行（0ms 无闪烁），否则恢复停泊并在 80/260/560ms 复检异步展开
+      if (isElementExpandedPanel(el)) {
+        item.expandedOpen = true;
+        item.collapseMissCount = 0;
+        item.expandGraceUntil = Date.now() + 900;
+        unparkEl(el);
+      } else {
+        parkEl(el);
+      }
       const finishParking = () => {
-        setManagedTimeout(checkPark, 60);
-        setManagedTimeout(checkPark, 220);
-        setManagedTimeout(checkPark, 520);
+        setManagedTimeout(checkPark, 80);
+        setManagedTimeout(checkPark, 260);
+        setManagedTimeout(checkPark, 560);
       };
 
       if (needSecondTap) {
@@ -5132,7 +5288,9 @@
     }
 
     const hostId = meta.hostId || '';
-    const sig = getElementSignature(el, hostId);
+    const sig = (meta.fromRestore && meta.preferredSig && !dockedItems.has(meta.preferredSig))
+      ? meta.preferredSig
+      : getElementSignature(el, hostId);
     if (!sig) return false;
     if (!forceManual && state.ignored.includes(sig)) return false;
 
@@ -6334,7 +6492,7 @@
         extraObservers.push(obs);
         setManagedTimeout(() => {
           try { obs.disconnect(); } catch (_) {}
-        }, 20000);
+        }, 45000);
       } catch (_) {}
     };
 
@@ -6434,8 +6592,8 @@
       if (releasedElements.size > 0) {
         reconcileReleasedElements();
       }
-      // 仅恢复模式：前 30 轮 (~36s) 对尚未加载完的已记住指纹做精准补恢，不执行盲目全页重抓
-      if (hasPendingRememberedBalls() && hbTick <= 30) {
+      // 仅恢复模式：前 30 轮 (~36s) 每轮精准补恢；之后只要仍有尚未出现的已记住扩展，降频每 5 轮 (~6s) 持续补恢
+      if (hasPendingRememberedBalls() && (hbTick <= 30 || hbTick % 5 === 0)) {
         restoreRememberedBalls();
       }
       if (shouldAutoDiscover()) {
