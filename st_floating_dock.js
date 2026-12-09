@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.0 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.0.1 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,19 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.0';
+  const SCRIPT_VERSION = '2.0.1';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.1',
+      date: '2026-12-09',
+      items: [
+        '【安全加固：热更新完整性与白名单】默认关闭启动静默自动执行热补丁（改为检查提示 + 手动确认）；强制 HTTPS 与 GitHub / jsDelivr 域名白名单，禁止 manifest.scriptUrl 跨源指向任意站点，并新增 SHA-256 哈希完整性校验。',
+        '【安全加固：XSS / SVG / 选择器与反序列化防护】完善属性转义、为动态图片与封面链接增加安全协议白名单、克隆第三方 SVG 时自动剥离 script/foreignObject 与事件属性；配置加载改为显式字段白名单并防护原型污染，CSS 选择器优先使用原生 CSS.escape()。',
+        '【稳定性优化】补全 SillyTavern eventSource / eventOn / jQuery 事件监听与启动/延迟定时器的热卸载清理逻辑，消除热重载残留；捕获 localStorage 配额溢出并给出明确提示，兼容 manifest.sha256 检测同版本补丁。',
+      ],
+    },
     {
       version: '2.0.0',
       date: '2026-12-08',
@@ -138,7 +147,82 @@
     return 0;
   }
 
-  // 安全热补丁引导器：若本地缓存了更高版本热补丁，启动时直接热加载；若补丁异常则自动清除并回退内置稳定版
+  // 同步 SHA-256 计算（纯 JS 实现，兼容局域网非 HTTPS 环境下 crypto.subtle 不可用的场景）
+  function sha256HexSync(str) {
+    const utf8 = typeof TextEncoder === 'function'
+      ? new TextEncoder().encode(String(str ?? ''))
+      : (() => {
+        const s = unescape(encodeURIComponent(String(str ?? '')));
+        const arr = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i);
+        return arr;
+      })();
+
+    const K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+
+    const bitLen = utf8.length * 8;
+    const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+    const buf = new Uint8Array(paddedLen);
+    buf.set(utf8);
+    buf[utf8.length] = 0x80;
+    const view = new DataView(buf.buffer);
+    view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+    view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+    const w = new Uint32Array(64);
+    for (let offset = 0; offset < paddedLen; offset += 64) {
+      for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+        const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const temp2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + temp1) >>> 0;
+        d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+    return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, '0')).join('');
+  }
+
+  const ALLOWED_UPDATE_HOSTS = new Set([
+    'github.com',
+    'raw.githubusercontent.com',
+    'cdn.jsdelivr.net',
+    'fastly.jsdelivr.net',
+  ]);
+
+  function isAllowedUpdateUrl(urlStr) {
+    try {
+      const u = new URL(String(urlStr || '').trim());
+      if (u.protocol !== 'https:') return false;
+      return ALLOWED_UPDATE_HOSTS.has(u.hostname.toLowerCase());
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // 安全热补丁引导器：仅加载通过版本与 SHA-256 完整性校验的本地热补丁；校验失败或异常立即清除并回退内置稳定版
   const isRunningHotpatch = Boolean(hostWin.__stGlassDockFromHotpatch);
   hostWin.__stGlassDockFromHotpatch = false;
   if (!isRunningHotpatch) {
@@ -147,7 +231,15 @@
       const rawPatch = hostWin.localStorage.getItem(HOTPATCH_KEY);
       if (rawPatch) {
         const patch = JSON.parse(rawPatch);
-        if (patch && typeof patch.version === 'string' && typeof patch.code === 'string' && patch.code.length > 200) {
+        const validHashFormat = typeof patch?.codeSha256 === 'string' && /^[0-9a-f]{64}$/i.test(patch.codeSha256);
+        if (
+          patch &&
+          typeof patch.version === 'string' &&
+          typeof patch.code === 'string' &&
+          patch.code.length > 200 &&
+          validHashFormat &&
+          sha256HexSync(patch.code) === patch.codeSha256.toLowerCase()
+        ) {
           if (compareSemver(patch.version, SCRIPT_VERSION) > 0) {
             hostWin.__stGlassDockFromHotpatch = true;
             try {
@@ -163,6 +255,10 @@
             // 用户已手动导入更新或同版本的 JSON，自动清理过期热补丁
             hostWin.localStorage.removeItem(HOTPATCH_KEY);
           }
+        } else {
+          // 缓存缺少有效 SHA-256 或已被篡改，立即清除并回退内置版
+          hostWin.localStorage.removeItem(HOTPATCH_KEY);
+          console.warn('[玻璃收纳盒] 检测到未签名或校验不通过的热补丁缓存，已自动清除并回退内置版本。');
         }
       }
     } catch (_) {}
@@ -218,7 +314,7 @@
     hasCompletedFirstScan: false,
     savedBalls: {},
     itemModes: {},
-    autoUpdate: true,
+    autoUpdate: false,
     updateSource: DEFAULT_UPDATE_SOURCE,
     lastUpdateCheck: 0,
     appearance: { ...defaultAppearance },
@@ -235,27 +331,108 @@
     });
   }
 
+  function sanitizePlainRecord(obj, maxEntries = 300) {
+    const out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    let count = 0;
+    for (const key of Object.keys(obj)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      out[key] = obj[key];
+      if (++count >= maxEntries) break;
+    }
+    return out;
+  }
+
+  function sanitizeUpdateSource(rawSource) {
+    const s = String(rawSource || '').trim();
+    if (!s) return DEFAULT_UPDATE_SOURCE;
+    if (/^(?:https?:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/)?$/i.test(s)) {
+      return s;
+    }
+    if (isAllowedUpdateUrl(s)) return s;
+    return DEFAULT_UPDATE_SOURCE;
+  }
+
+  function sanitizeAppearance(rawAp) {
+    const ap = rawAp && typeof rawAp === 'object' && !Array.isArray(rawAp) ? rawAp : {};
+    const validHex = (val, fallback) => (typeof val === 'string' && /^#[0-9a-f]{3,6}$/i.test(val.trim()) ? val.trim() : fallback);
+    const numIn = (val, min, max, fallback) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+    };
+    return {
+      mode: ['auto', 'light', 'dark'].includes(ap.mode) ? ap.mode : defaultAppearance.mode,
+      tintHex: validHex(ap.tintHex, defaultAppearance.tintHex),
+      opacity: numIn(ap.opacity, 0.2, 0.95, defaultAppearance.opacity),
+      blur: numIn(ap.blur, 2, 38, defaultAppearance.blur),
+      accentHex: validHex(ap.accentHex, defaultAppearance.accentHex),
+      radius: numIn(ap.radius, 10, 32, defaultAppearance.radius),
+      columns: [3, 4, 5].includes(Number(ap.columns)) ? Number(ap.columns) : defaultAppearance.columns,
+      orbShape: ['squircle', 'circle', 'bookmark', 'breathe'].includes(ap.orbShape) ? ap.orbShape : defaultAppearance.orbShape,
+      orbColorHex: typeof ap.orbColorHex === 'string' && /^#[0-9a-f]{3,6}$/i.test(ap.orbColorHex.trim()) ? ap.orbColorHex.trim() : '',
+      orbScale: numIn(ap.orbScale, 0.75, 1.45, defaultAppearance.orbScale),
+      orbOpacity: numIn(ap.orbOpacity, 0.25, 1, defaultAppearance.orbOpacity),
+      orbCustomIcon: typeof ap.orbCustomIcon === 'string' && isSafeImageUrl(ap.orbCustomIcon) ? ap.orbCustomIcon : '',
+      iconFrostStyle: ['off', 'mist', 'frost', 'crystal', 'custom'].includes(ap.iconFrostStyle) ? ap.iconFrostStyle : defaultAppearance.iconFrostStyle,
+      iconFrostBlur: numIn(ap.iconFrostBlur, 0, 5, defaultAppearance.iconFrostBlur),
+      iconFrostOpacity: numIn(ap.iconFrostOpacity, 0, 0.65, defaultAppearance.iconFrostOpacity),
+      iconSize: numIn(ap.iconSize, 28, 64, defaultAppearance.iconSize),
+    };
+  }
+
+  function isSafeImageUrl(rawUrl) {
+    const s = String(rawUrl || '').trim();
+    if (!s || s.length > 2 * 1024 * 1024) return false;
+    if (/^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) return true;
+    if (/^(?:\/|\.\.?\/)[^\s"'<>]+$/.test(s)) return true;
+    try {
+      const u = new URL(s, hostWin.location?.href || 'https://localhost/');
+      return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'blob:';
+    } catch (_) {
+      return false;
+    }
+  }
+
   function loadState() {
     try {
       const raw = hostWin.localStorage.getItem(STORAGE_KEY);
       if (!raw) return { ...defaultState, appearance: { ...defaultAppearance } };
       const p = JSON.parse(raw);
+      if (!p || typeof p !== 'object' || Array.isArray(p)) {
+        return { ...defaultState, appearance: { ...defaultAppearance } };
+      }
+      const cleanFolders = Array.isArray(p.folders)
+        ? p.folders
+          .filter((f) => f && typeof f.id === 'string' && typeof f.name === 'string')
+          .slice(0, 40)
+          .map((f) => ({ id: f.id.slice(0, 40), name: f.name.trim().slice(0, 12) }))
+        : [];
+      const cleanOrder = Array.isArray(p.order) ? p.order.filter((s) => typeof s === 'string' && s.length <= 200) : [];
+      const cleanIgnored = Array.isArray(p.ignored) ? p.ignored.filter((s) => typeof s === 'string' && s.length <= 200) : [];
+      const cleanSavedBalls = sanitizePlainRecord(p.savedBalls);
       return {
-        ...defaultState,
-        ...p,
-        folders: Array.isArray(p.folders) ? p.folders : [],
-        itemFolders: p.itemFolders && typeof p.itemFolders === 'object' ? p.itemFolders : {},
-        itemSources: p.itemSources && typeof p.itemSources === 'object' ? p.itemSources : {},
-        order: Array.isArray(p.order) ? p.order : [],
-        ignored: Array.isArray(p.ignored) ? p.ignored : [],
+        side: p.side === 'left' ? 'left' : 'right',
+        topRatio: Number.isFinite(Number(p.topRatio)) ? Math.max(0.02, Math.min(0.92, Number(p.topRatio))) : defaultState.topRatio,
+        autoHide: typeof p.autoHide === 'boolean' ? p.autoHide : defaultState.autoHide,
+        autoCollapse: typeof p.autoCollapse === 'boolean' ? p.autoCollapse : defaultState.autoCollapse,
+        doubleTapWake: typeof p.doubleTapWake === 'boolean' ? p.doubleTapWake : defaultState.doubleTapWake,
+        activeFolder: typeof p.activeFolder === 'string' ? p.activeFolder.slice(0, 40) : 'all',
+        folders: cleanFolders,
+        itemFolders: sanitizePlainRecord(p.itemFolders),
+        itemSources: sanitizePlainRecord(p.itemSources),
+        order: cleanOrder,
+        ignored: cleanIgnored,
         manualSelectors: sanitizeManualSelectors(p.manualSelectors),
-        customLabels: p.customLabels && typeof p.customLabels === 'object' ? p.customLabels : {},
-        customIcons: p.customIcons && typeof p.customIcons === 'object' ? p.customIcons : {},
+        customLabels: sanitizePlainRecord(p.customLabels),
+        customIcons: sanitizePlainRecord(p.customIcons),
         rememberOnlyMode: typeof p.rememberOnlyMode === 'boolean' ? p.rememberOnlyMode : true,
-        hasCompletedFirstScan: Boolean(p.hasCompletedFirstScan || (Array.isArray(p.order) && p.order.length > 0) || (p.savedBalls && Object.keys(p.savedBalls).length > 0)),
-        savedBalls: p.savedBalls && typeof p.savedBalls === 'object' ? p.savedBalls : {},
-        itemModes: p.itemModes && typeof p.itemModes === 'object' ? p.itemModes : {},
-        appearance: { ...defaultAppearance, ...(p.appearance || {}) },
+        hasCompletedFirstScan: Boolean(p.hasCompletedFirstScan || cleanOrder.length > 0 || Object.keys(cleanSavedBalls).length > 0),
+        savedBalls: cleanSavedBalls,
+        itemModes: sanitizePlainRecord(p.itemModes),
+        autoUpdate: typeof p.autoUpdate === 'boolean' ? p.autoUpdate : false,
+        updateSource: sanitizeUpdateSource(p.updateSource),
+        lastUpdateCheck: Number.isFinite(Number(p.lastUpdateCheck)) ? Number(p.lastUpdateCheck) : 0,
+        appearance: sanitizeAppearance(p.appearance),
       };
     } catch (_) {
       return { ...defaultState, appearance: { ...defaultAppearance } };
@@ -346,11 +523,11 @@
       const vars = getter({ type: 'script', script_id: sid });
       const bak = vars && vars.glass_dock_backup_v2;
       if (!bak || typeof bak !== 'object') return false;
-      if (bak.savedBalls && typeof bak.savedBalls === 'object') state.savedBalls = bak.savedBalls;
-      if (Array.isArray(bak.order)) state.order = bak.order;
-      if (Array.isArray(bak.ignored)) state.ignored = bak.ignored;
+      if (bak.savedBalls && typeof bak.savedBalls === 'object') state.savedBalls = sanitizePlainRecord(bak.savedBalls);
+      if (Array.isArray(bak.order)) state.order = bak.order.filter((s) => typeof s === 'string' && s.length <= 200);
+      if (Array.isArray(bak.ignored)) state.ignored = bak.ignored.filter((s) => typeof s === 'string' && s.length <= 200);
       if (Array.isArray(bak.manualSelectors)) state.manualSelectors = sanitizeManualSelectors(bak.manualSelectors);
-      if (bak.itemModes && typeof bak.itemModes === 'object') state.itemModes = bak.itemModes;
+      if (bak.itemModes && typeof bak.itemModes === 'object') state.itemModes = sanitizePlainRecord(bak.itemModes);
       if (typeof bak.rememberOnlyMode === 'boolean') state.rememberOnlyMode = bak.rememberOnlyMode;
       if (bak.hasCompletedFirstScan) state.hasCompletedFirstScan = true;
       saveState(false);
@@ -360,10 +537,16 @@
     }
   }
 
+  let hasWarnedStorageQuota = false;
   function saveState(syncVars = true) {
     try {
       hostWin.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (_) {}
+    } catch (err) {
+      if (!hasWarnedStorageQuota && (err?.name === 'QuotaExceededError' || err?.code === 22)) {
+        hasWarnedStorageQuota = true;
+        console.warn('[玻璃收纳盒] localStorage 存储空间已满，部分配置可能无法保存，建议清理冗余自定义图标或旧热补丁缓存。', err);
+      }
+    }
     if (syncVars) syncStateToScriptVars();
   }
 
@@ -373,8 +556,9 @@
     music: {
       label: '黑胶唱片',
       render(coverUrl = '') {
-        const centerHtml = coverUrl
-          ? `<img class="st-vinyl-cover" src="${escapeAttr(coverUrl)}" alt="" />`
+        const safeCover = isSafeImageUrl(coverUrl) ? coverUrl : '';
+        const centerHtml = safeCover
+          ? `<img class="st-vinyl-cover" src="${escapeAttr(safeCover)}" alt="" />`
           : `<span class="st-vinyl-label"></span>`;
         return `
           <div class="st-preset-icon st-preset-vinyl" aria-hidden="true">
@@ -672,10 +856,23 @@
   let verPillBtn = null;
   let updateCheckTimer = null;
   let currentHotpatchSha = '';
+  let currentHotpatchCodeSha256 = '';
   try {
     const _hp = JSON.parse(hostWin.localStorage.getItem(HOTPATCH_KEY) || 'null');
     if (_hp && typeof _hp.sha === 'string') currentHotpatchSha = _hp.sha;
+    if (_hp && typeof _hp.codeSha256 === 'string') currentHotpatchCodeSha256 = _hp.codeSha256.toLowerCase();
   } catch (_) {}
+
+  const managedTimers = new Set();
+  const externalEventCleanups = [];
+  function setManagedTimeout(fn, delay) {
+    const id = hostWin.setTimeout(() => {
+      managedTimers.delete(id);
+      if (!isCleanedUp) fn();
+    }, delay);
+    managedTimers.add(id);
+    return id;
+  }
 
   let updateRuntime = {
     status: 'idle', // idle | checking | up-to-date | available | updating | error | unconfigured
@@ -718,7 +915,7 @@
   }
 
   function escapeAttr(str) {
-    return String(str || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    return escapeHtml(str);
   }
 
   function hexToRgb(hex) {
@@ -1271,7 +1468,11 @@
   // ==================== v2.0 四维指纹记忆与精准恢复引擎 ====================
 
   function cssEscapeSimple(str) {
-    return String(str || '').replace(/([!"#$%&'()*+,./:;<=>?@[\]^`{|}~])/g, '\\$1');
+    const s = String(str || '');
+    if (hostWin.CSS && typeof hostWin.CSS.escape === 'function') {
+      return hostWin.CSS.escape(s);
+    }
+    return s.replace(/([\\!"#$%&'()*+,./:;<=>?@[\]^`{|}~\s])/g, '\\$1');
   }
 
   function buildBallFingerprint(el, sig, hostId = '', sourceType = 'extension') {
@@ -1659,7 +1860,7 @@
         // 检查扩展设置抽屉或其内部带 id 元素是否与悬浮球共享核心标识（如 chatu8 / om- / living-japan）
         const matched = parts.some((tok) => {
           if (tok.length >= 3 && drawerHaystack.includes(tok)) return true;
-          if (tok.length === 2 && drawer.querySelector && drawer.querySelector(`[id^="${tok}-"], [id^="${tok}_"]`)) return true;
+          if (tok.length === 2 && drawer.querySelector && drawer.querySelector(`[id^="${cssEscapeSimple(tok)}-"], [id^="${cssEscapeSimple(tok)}_"]`)) return true;
           return false;
         });
         if (matched) return drawerTitle;
@@ -2003,6 +2204,22 @@
 
     if (srcNode instanceof hostWin.SVGElement || tag === 'SVG') {
       const svgClone = srcNode.cloneNode(true);
+      try {
+        svgClone.querySelectorAll?.('script, foreignObject, iframe, object, embed').forEach((n) => n.remove());
+        const stripDangerousAttrs = (node) => {
+          if (!node || !node.attributes) return;
+          for (const attr of Array.from(node.attributes)) {
+            const name = attr.name.toLowerCase();
+            if (name.startsWith('on')) {
+              node.removeAttribute(attr.name);
+            } else if ((name === 'href' || name === 'xlink:href') && /^\s*javascript:/i.test(attr.value || '')) {
+              node.removeAttribute(attr.name);
+            }
+          }
+        };
+        stripDangerousAttrs(svgClone);
+        svgClone.querySelectorAll?.('*').forEach(stripDangerousAttrs);
+      } catch (_) {}
       const r = srcNode.getBoundingClientRect();
       if (tag === 'SVG') {
         svgClone.style.width = `${Math.max(14, r.width || 24)}px`;
@@ -2096,7 +2313,8 @@
   function extractAlbumCoverUrl(el) {
     try {
       const img = el.querySelector('img');
-      if (img && (img.currentSrc || img.src)) return img.currentSrc || img.src;
+      const candidate = img && (img.currentSrc || img.src);
+      if (candidate && isSafeImageUrl(candidate)) return candidate;
     } catch (_) {}
     return '';
   }
@@ -2128,7 +2346,7 @@
 
     stageEl.innerHTML = '';
 
-    if (custom && custom.type === 'image' && custom.dataUrl) {
+    if (custom && custom.type === 'image' && custom.dataUrl && isSafeImageUrl(custom.dataUrl)) {
       const img = doc.createElement('img');
       img.className = 'st-dock-custom-img';
       img.src = custom.dataUrl;
@@ -2371,13 +2589,13 @@
         }
       };
       const finishParking = () => {
-        hostWin.setTimeout(checkPark, 60);
-        hostWin.setTimeout(checkPark, 220);
-        hostWin.setTimeout(checkPark, 520);
+        setManagedTimeout(checkPark, 60);
+        setManagedTimeout(checkPark, 220);
+        setManagedTimeout(checkPark, 520);
       };
 
       if (needSecondTap) {
-        hostWin.setTimeout(() => {
+        setManagedTimeout(() => {
           if (!isCleanedUp && el.isConnected) {
             try {
               dispatchTapSequence(target, cx, cy);
@@ -3317,7 +3535,7 @@
 
   function renderOrbIcon() {
     if (!orbEl) return;
-    const customImg = state.appearance.orbCustomIcon;
+    const customImg = isSafeImageUrl(state.appearance.orbCustomIcon) ? state.appearance.orbCustomIcon : '';
     const shape = state.appearance.orbShape || 'squircle';
     let iconHtml = '';
     if (customImg) {
@@ -3549,7 +3767,7 @@
       btn.type = 'button';
       btn.className = `st-folder-tab${state.activeFolder === tab.id ? ' is-active' : ''}`;
       btn.dataset.folderId = tab.id;
-      btn.innerHTML = `<span>${escapeAttr(tab.name)}</span><span class="st-folder-tab-num">${cnt}</span>${tab.custom ? '<span class="st-folder-tab-del" title="删除文件夹">×</span>' : ''}`;
+      btn.innerHTML = `<span>${escapeHtml(tab.name)}</span><span class="st-folder-tab-num">${cnt}</span>${tab.custom ? '<span class="st-folder-tab-del" title="删除文件夹">×</span>' : ''}`;
 
       btn.addEventListener('click', (e) => {
         if (e.target.classList.contains('st-folder-tab-del')) {
@@ -3676,7 +3894,7 @@
       urls.push(`https://cdn.jsdelivr.net/gh/${repo}@main/manifest.json`);
       return urls;
     }
-    if (/^https?:\/\//i.test(s)) {
+    if (isAllowedUpdateUrl(s)) {
       return [s];
     }
     return [];
@@ -3686,11 +3904,13 @@
     const urls = [];
     const raw = String(manifestScriptUrl || 'st_floating_dock.js').trim();
     const repo = parseGithubRepo(state.updateSource || DEFAULT_UPDATE_SOURCE || '');
+    // 禁止跨源绝对 URL 与路径穿越，仅允许同源/同仓库的相对 JS 路径
+    if (/^(?:https?:)?\/\//i.test(raw) || raw.includes('..') || !/^[A-Za-z0-9_./-]+\.js$/i.test(raw)) {
+      return [];
+    }
     const rel = raw.replace(/^\.?\//, '');
 
-    if (/^https?:\/\//i.test(raw)) {
-      urls.push(raw);
-    } else if (repo) {
+    if (repo) {
       if (commitSha) {
         urls.push(`https://cdn.jsdelivr.net/gh/${repo}@${commitSha}/${rel}`);
         urls.push(`https://fastly.jsdelivr.net/gh/${repo}@${commitSha}/${rel}`);
@@ -3699,9 +3919,10 @@
       urls.push(`https://raw.githubusercontent.com/${repo}/main/${rel}`);
       urls.push(`https://fastly.jsdelivr.net/gh/${repo}@main/${rel}`);
       urls.push(`https://cdn.jsdelivr.net/gh/${repo}@main/${rel}`);
-    } else if (succeededManifestUrl) {
+    } else if (succeededManifestUrl && isAllowedUpdateUrl(succeededManifestUrl)) {
       try {
-        urls.push(new URL(raw, succeededManifestUrl).href);
+        const resolved = new URL(rel, succeededManifestUrl).href;
+        if (isAllowedUpdateUrl(resolved)) urls.push(resolved);
       } catch (_) {}
     }
     return urls;
@@ -3759,8 +3980,12 @@
         throw new Error('manifest.json 缺少有效的 version 字段');
       }
       const remoteVer = manifest.version.replace(/^v/i, '').trim();
+      const expectedSha256 = typeof manifest.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(manifest.sha256.trim())
+        ? manifest.sha256.trim().toLowerCase()
+        : '';
       updateRuntime.latestVersion = remoteVer;
       updateRuntime.latestSha = commitSha;
+      updateRuntime.expectedSha256 = expectedSha256;
       updateRuntime.scriptFallbacks = resolveScriptUrls(manifest.scriptUrl || 'st_floating_dock.js', okUrl, commitSha);
       updateRuntime.scriptUrl = updateRuntime.scriptFallbacks[0] || '';
       if (Array.isArray(manifest.changelog) && manifest.changelog.length > 0) {
@@ -3772,8 +3997,9 @@
 
       const hasNewerVer = compareSemver(remoteVer, SCRIPT_VERSION) > 0;
       const hasNewerSha = Boolean(commitSha && currentHotpatchSha && commitSha !== currentHotpatchSha && compareSemver(remoteVer, SCRIPT_VERSION) >= 0);
+      const hasNewerHash = Boolean(expectedSha256 && currentHotpatchCodeSha256 && expectedSha256 !== currentHotpatchCodeSha256 && compareSemver(remoteVer, SCRIPT_VERSION) >= 0);
 
-      if (hasNewerVer || hasNewerSha) {
+      if (hasNewerVer || hasNewerSha || hasNewerHash) {
         updateRuntime.status = 'available';
         updateRuntime.message = hasNewerVer
           ? `发现新版本 v${remoteVer}，点击「手动更新」即可直接覆盖生效（无需重导 JSON）。`
@@ -3822,16 +4048,28 @@
       if (typeof code !== 'string' || code.length < 200 || !code.includes('st_glass_storage_box')) {
         throw new Error('下载的脚本内容校验未通过');
       }
+      const actualSha256 = sha256HexSync(code);
+      if (updateRuntime.expectedSha256 && actualSha256 !== updateRuntime.expectedSha256) {
+        throw new Error('脚本 SHA-256 完整性校验未通过，已中止热更新');
+      }
       // 语法预检，防止损坏文件写入缓存
       const runner = new Function(code);
       const patchPayload = {
         version: updateRuntime.latestVersion,
         sha: updateRuntime.latestSha || '',
+        codeSha256: actualSha256,
         code,
         changelog: updateRuntime.changelog,
         updatedAt: Date.now(),
       };
-      hostWin.localStorage.setItem(HOTPATCH_KEY, JSON.stringify(patchPayload));
+      try {
+        hostWin.localStorage.setItem(HOTPATCH_KEY, JSON.stringify(patchPayload));
+      } catch (storageErr) {
+        if (storageErr?.name === 'QuotaExceededError' || storageErr?.code === 22) {
+          throw new Error('浏览器 localStorage 空间不足，无法写入热补丁缓存');
+        }
+        throw storageErr;
+      }
 
       // 若为静默自动更新且用户正打开面板操作中，则缓存好等下次重启生效，不打断当前操作
       if (silent && isOpen) {
@@ -3906,8 +4144,8 @@
 
       <div class="st-update-config">
         <label class="st-dock-toggle">
-          <input type="checkbox" data-update-auto ${state.autoUpdate !== false ? 'checked' : ''} />
-          <span>启动时自动检查并静默应用热补丁</span>
+          <input type="checkbox" data-update-auto ${state.autoUpdate === true ? 'checked' : ''} />
+          <span>启动时自动检查并静默应用热补丁（建议手动确认）</span>
         </label>
         <div class="st-update-source-row">
           <input type="text" class="st-update-source-input" data-update-source value="${escapeAttr(state.updateSource || DEFAULT_UPDATE_SOURCE || '')}" placeholder="填 GitHub 用户名/仓库名 或 manifest.json 链接" />
@@ -3950,7 +4188,14 @@
     });
     updatesViewEl.querySelector('[data-update-action="save-source"]')?.addEventListener('click', () => {
       const inp = updatesViewEl.querySelector('[data-update-source]');
-      state.updateSource = (inp?.value || '').trim();
+      const rawVal = (inp?.value || '').trim();
+      if (rawVal && !parseGithubRepo(rawVal) && !isAllowedUpdateUrl(rawVal)) {
+        updateRuntime.status = 'error';
+        updateRuntime.message = '仅允许 GitHub 仓库（用户名/仓库名）或 GitHub / jsDelivr 的 HTTPS manifest.json 链接。';
+        renderUpdatesPanel();
+        return;
+      }
+      state.updateSource = rawVal || DEFAULT_UPDATE_SOURCE;
       saveState();
       checkForUpdates({ silent: false, autoApply: false });
     });
@@ -4321,7 +4566,7 @@
         <div class="st-chip-group">
           <button type="button" class="st-chip-btn${currentFolder === 'default' ? ' is-active' : ''}" data-ed-folder="default">未分类</button>
           ${state.folders.map((f) => `
-            <button type="button" class="st-chip-btn${currentFolder === f.id ? ' is-active' : ''}" data-ed-folder="${escapeAttr(f.id)}">${escapeAttr(f.name)}</button>
+            <button type="button" class="st-chip-btn${currentFolder === f.id ? ' is-active' : ''}" data-ed-folder="${escapeAttr(f.id)}">${escapeHtml(f.name)}</button>
           `).join('')}
           <button type="button" class="st-chip-btn st-chip-btn-add" data-ed-new-folder>+ 新建</button>
         </div>
@@ -5681,6 +5926,14 @@
     if (updateCheckTimer) hostWin.clearTimeout(updateCheckTimer);
     if (scriptVarSyncTimer) hostWin.clearTimeout(scriptVarSyncTimer);
     if (heartbeatTimer) hostWin.clearInterval(heartbeatTimer);
+    for (const tid of managedTimers) {
+      try { hostWin.clearTimeout(tid); } catch (_) {}
+    }
+    managedTimers.clear();
+    for (const offFn of externalEventCleanups) {
+      try { offFn(); } catch (_) {}
+    }
+    externalEventCleanups.length = 0;
     if (uiAbortController) {
       try { uiAbortController.abort(); } catch (_) {}
       uiAbortController = null;
@@ -5706,6 +5959,9 @@
     window.removeEventListener('pagehide', cleanup);
     window.removeEventListener('unload', cleanup);
     window.removeEventListener('beforeunload', cleanup);
+    if (typeof window.$ === 'function') {
+      try { window.$(window).off('pagehide unload', cleanup); } catch (_) {}
+    }
 
     for (const sig of Array.from(dockedItems.keys())) {
       undockElement(sig, false);
@@ -5777,7 +6033,7 @@
     }
 
     [400, 1200, 2800, 6000].forEach((ms) => {
-      hostWin.setTimeout(() => {
+      setManagedTimeout(() => {
         if (isCleanedUp) return;
         if (hasPendingRememberedBalls()) {
           restoreRememberedBalls();
@@ -5815,7 +6071,13 @@
       const et = stCtx?.eventTypes || stCtx?.event_types || {};
       if (es && typeof es.on === 'function') {
         [et.EXTENSIONS_FIRST_LOAD || 'extensions_first_load', et.APP_READY || 'app_ready', et.CHAT_CHANGED || 'chat_id_changed', et.SETTINGS_UPDATED || 'settings_updated'].forEach((ev) => {
-          try { es.on(ev, onTavernLifecycleEvent); } catch (_) {}
+          try {
+            es.on(ev, onTavernLifecycleEvent);
+            externalEventCleanups.push(() => {
+              if (typeof es.off === 'function') es.off(ev, onTavernLifecycleEvent);
+              else if (typeof es.removeListener === 'function') es.removeListener(ev, onTavernLifecycleEvent);
+            });
+          } catch (_) {}
         });
       }
     } catch (_) {}
@@ -5826,7 +6088,12 @@
       for (const evt of stEvents) {
         try {
           const evName = typeof tavern_events !== 'undefined' ? (tavern_events[evt] || evt) : evt;
-          eventOn(evName, onTavernLifecycleEvent);
+          const handle = eventOn(evName, onTavernLifecycleEvent);
+          externalEventCleanups.push(() => {
+            if (typeof handle === 'function') handle();
+            else if (handle && typeof handle.stop === 'function') handle.stop();
+            else if (typeof eventRemoveListener === 'function') eventRemoveListener(evName, onTavernLifecycleEvent);
+          });
         } catch (_) {}
       }
     }
@@ -5927,7 +6194,7 @@
         });
         obs.observe(rootNode, { childList: true, subtree: true });
         extraObservers.push(obs);
-        hostWin.setTimeout(() => {
+        setManagedTimeout(() => {
           try { obs.disconnect(); } catch (_) {}
         }, 20000);
       } catch (_) {}
@@ -6040,14 +6307,14 @@
       }
     }, 1200);
 
-    // 启动 3.5s 后静默检查更新（每 30 分钟最多自动检查一次，不拖慢酒馆启动）
+    // 启动 3.5s 后检查更新（每 30 分钟最多检查一次；仅在用户明确开启 autoUpdate 时自动应用，否则只亮起更新红点提示）
     const activeSource = (state.updateSource || DEFAULT_UPDATE_SOURCE || '').trim();
-    if (activeSource && state.autoUpdate !== false) {
+    if (activeSource) {
       const elapsed = Date.now() - (Number(state.lastUpdateCheck) || 0);
       if (elapsed > 30 * 60 * 1000) {
         updateCheckTimer = hostWin.setTimeout(() => {
           if (!isCleanedUp) {
-            checkForUpdates({ silent: true, autoApply: true });
+            checkForUpdates({ silent: true, autoApply: state.autoUpdate === true });
           }
         }, 3500);
       }
