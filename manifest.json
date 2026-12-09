@@ -1,7 +1,14 @@
 {
-  "version": "2.0.3",
+  "version": "2.0.4",
   "scriptUrl": "st_floating_dock.js",
   "changelog": [
+    {
+      "version": "2.0.4",
+      "date": "2026-12-09",
+      "items": [
+        "【热更新校验兼容换行符差异】SHA-256 完整性校验同时兼容原始字节与统一换行符（LF + 去除首尾空白）后的哈希，彻底解决 GitHub 网页版自动补末尾换行符或 Windows CRLF 转换导致热更新校验误报失败的问题。"
+      ]
+    },
     {
       "version": "2.0.3",
       "date": "2026-12-09",
@@ -117,5 +124,5 @@
     }
   ],
   "updatedAt": "2026-12-09",
-"sha256": "de1e79b043d8e6ce7da7906774dae851d757bb235e98c2c3760c3b9ea476c3fb",
+  "sha256": "08a55c32ab8a8aedc3b7bb61e5a070ad735ef3437a693f98e459cac122eb0bd9"
 }
