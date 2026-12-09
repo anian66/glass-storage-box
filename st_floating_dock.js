@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.2.1 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.2.2 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,17 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.2.1';
+  const SCRIPT_VERSION = '2.2.2';
   const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.2.2',
+      date: '2026-12-10',
+      items: [
+        '【诊断报告全面改为大白话宝宝简介】将诊断中心面板与导出的错误报告全部改写为零技术术语的通俗人话（一眼看懂「怎么回事」和「点哪里解决」），同时完整保留底部给开发者排查用的专业 JSON 技术快照。',
+      ],
+    },
     {
       version: '2.2.1',
       date: '2026-12-10',
@@ -5224,11 +5231,11 @@
         issues.push({
           severity: 'error',
           code: 'ERR_NODE_DISCONNECTED',
-          title: `「${label}」原 DOM 节点已从页面脱落`,
+          title: `「${label}」的原按钮不见了`,
           sig,
           targetName: label,
-          reason: '原插件可能已卸载、重绘重建了节点或发生崩溃，导致收纳盒持有的节点引用失效。',
-          solution: '点击下方「一键修复」清理并重新扫描，或刷新页面后重新收纳。',
+          reason: '这个小插件刚刚被关掉、删掉，或者自己刷新变了样子，盒子暂时找不到它。',
+          solution: '点下面「一键修复」让盒子重新找一下；如果还是不行，刷新一下页面就行。',
           fixAction: 'rescan-item',
           snippet: JSON.stringify({ sig, dockMode: item.dockMode, snapshot: snap }, null, 2),
         });
@@ -5241,11 +5248,11 @@
           issues.push({
             severity: 'error',
             code: 'ERR_REPARENT_DETACHED',
-            title: `「${label}」原生直移节点已脱离收纳槽位`,
+            title: `「${label}」自己跑出格子啦`,
             sig,
             targetName: label,
-            reason: '该悬浮窗处于「原生直移」模式，但脚本后续将其移回了别处或重建了节点，导致盒内槽位为空且点击失效。',
-            solution: '点击「一键修复」将其切换为更稳定的「镜像代理」模式，或在单项编辑「✎」中切换模式。',
+            reason: '这个图标原本直接放进了盒子里，但原插件又悄悄把它拉回别处了，所以盒子里变空、点不动。',
+            solution: '点下面「一键修复」换用更稳的「影子代点」方式就行，不会再乱跑。',
             fixAction: 'switch-mirror',
             snippet: JSON.stringify({ sig, dockMode: 'reparent', inStage, snapshot: snap }, null, 2),
           });
@@ -5276,11 +5283,11 @@
           issues.push({
             severity: 'error',
             code: 'ERR_PREHIDE_CLIP_CONFLICT',
-            title: `「${label}」在原生直移模式下被隐藏/禁点样式锁死`,
+            title: `「${label}」被隐身罩住啦，暂时点不动`,
             sig,
             targetName: label,
-            reason: '检测到该直移节点仍带有 clip-path: inset(100%)、停泊标记或内联 pointer-events: none，导致盒内看不见或点不动。',
-            solution: '点击「一键修复」立即刷新预隐藏规则并解除该节点的停泊样式锁定。',
+            reason: '盒子的隐藏保护还没解开，把这个图标罩住了，所以看起来隐身或者点了没反应。',
+            solution: '点下面「一键修复」，马上就能帮它解锁。',
             fixAction: 'fix-reparent-clip',
             snippet: JSON.stringify({
               sig,
@@ -5297,11 +5304,11 @@
           issues.push({
             severity: 'error',
             code: 'ERR_VDOM_REPARENT_RISK',
-            title: `「${label}」属于前端框架/ShadowDOM 节点但启用了原生直移`,
+            title: `「${label}」比较娇气，不适合直接搬进盒子`,
             sig,
             targetName: label,
-            reason: 'React / Vue / Svelte / Lit / Web Component 或 Shadow DOM 节点被移动 DOM 父容器后，极易引发框架 removeChild 崩溃、事件失效或样式丢失。',
-            solution: '强烈建议点击「一键修复」将其切换为「镜像代理」模式。',
+            reason: '这个插件直接搬走原按钮容易点不开、样子变乱甚至报错。',
+            solution: '强烈建议点下面「一键修复」，改成更安全的「影子代点」方式。',
             fixAction: 'switch-mirror',
             snippet: JSON.stringify({ sig, inShadow: snap.inShadow, vdom: true, snapshot: snap }, null, 2),
           });
@@ -5311,11 +5318,11 @@
           issues.push({
             severity: 'warn',
             code: 'ERR_EMBEDDED_PANEL_CLIPPED',
-            title: `「${label}」包含内嵌面板，原生直移可能裁切弹窗`,
+            title: `「${label}」点开时窗口可能会被盒子挡住`,
             sig,
             targetName: label,
-            reason: '该悬浮球内部直接挂载了面板/抽屉/弹窗子元素，放在 46×46px 的直移槽位中展开时会被 overflow: hidden 或收起后的收纳盒遮挡。',
-            solution: '点击「一键修复」切换为「镜像代理」模式，让弹窗在原页面完整展开。',
+            reason: '这个按钮和它的大窗口是连在一起的，直接塞进小格子里，展开时容易被切掉一半。',
+            solution: '点下面「一键修复」改成「影子代点」，这样窗口就能完整展开啦。',
             fixAction: 'switch-mirror',
             snippet: JSON.stringify({ sig, childrenCount: el.children?.length || 0, snapshot: snap }, null, 2),
           });
@@ -5326,11 +5333,11 @@
           issues.push({
             severity: 'error',
             code: 'ERR_PARKED_POINTER_LOCK',
-            title: `「${label}」已展开但仍被停泊样式锁死`,
+            title: `「${label}」已经打开，但被挡住点不了`,
             sig,
             targetName: label,
-            reason: '插件面板已展开，但节点仍残留 data-st-dock-parked="1" 或 pointer-events: none，导致面板不可见或无法操作。',
-            solution: '点击「一键修复」强制解除停泊状态（unpark），若仍异常建议移出收纳盒或切换模式。',
+            reason: '这个插件的窗口已经弹出来了，但盒子忘了放开点击权限，所以暂时操作不了。',
+            solution: '点下面「一键修复」立刻解锁；如果还不行，可以把它移出盒子单独用。',
             fixAction: 'unpark-item',
             snippet: JSON.stringify({ sig, expandedOpen: item.expandedOpen, snapshot: snap }, null, 2),
           });
@@ -5340,11 +5347,11 @@
           issues.push({
             severity: 'warn',
             code: 'WARN_ORIGINAL_DISPLAY_NONE',
-            title: `「${label}」原节点当前为 display: none`,
+            title: `「${label}」现在自己藏起来了`,
             sig,
             targetName: label,
-            reason: '原悬浮球自身处于 display: none 状态（可能是原插件已把球藏起，或仅在特定聊天界面显示），镜像点击可能无反应。',
-            solution: '检查原插件是否在扩展设置中被关闭，或点击「测试点击」验证是否可唤醒。',
+            reason: '原插件把自己的按钮藏起来了（可能是还没开，或者只在聊天页才出现），所以点它可能没反应。',
+            solution: '可以先点「测试点击」试试能不能叫醒它，或者去扩展设置看看是不是关掉了。',
             fixAction: null,
             snippet: JSON.stringify({ sig, snapshot: snap }, null, 2),
           });
@@ -5357,11 +5364,11 @@
           issues.push({
             severity: 'info',
             code: 'INFO_MULTI_INTERACTIVE_CHILDREN',
-            title: `「${label}」内部存在多个交互子元素`,
+            title: `「${label}」里面藏着不止一个小按钮（正常小提醒）`,
             sig,
             targetName: label,
-            reason: '镜像代理点击时需要猜测触发外层容器还是内部按钮，若点击后触发了错误功能（如静音/关闭而非打开面板），建议改用原生直移或移出单独使用。',
-            solution: '如果此悬浮窗点开效果不对，点下方「切换直移」或点「移出恢复」单独放回桌面。',
+            reason: '这个图标里面有好几个能点的地方，平时一般都能正常打开，只是偶尔可能点偏（比如点成关闭或静音）。',
+            solution: '如果平时点开都正常，直接忽略就行！只有点开不对劲时，再点「一键修复」或移出单独用。',
             fixAction: 'switch-reparent',
             snippet: JSON.stringify({
               sig,
@@ -5378,11 +5385,11 @@
         issues.push({
           severity: 'error',
           code: 'ERR_CLICK_NO_VISIBLE_RESPONSE',
-          title: `「${label}」实时点击测试未检测到界面响应`,
+          title: `「${label}」刚才试着点了一下，好像没反应`,
           sig,
           targetName: label,
-          reason: `在当前「${item.dockMode === 'reparent' ? '原生直移' : '镜像代理'}」模式下触发点击后，380ms 内原节点未展开且页面未出现新弹窗，极可能是事件监听类型不兼容或冲突。`,
-          solution: `建议点击「一键切换模式」改用「${item.dockMode === 'reparent' ? '镜像代理' : '原生直移'}」再测一次；若两种模式均无响应，请点击「移出恢复」并将下方错误报告复制提交给开发者。`,
+          reason: `用现在的「${item.dockMode === 'reparent' ? '直接放进盒子里' : '影子代点'}」方式点完后，屏幕上没有弹出窗口，可能是这个方式和它不太合拍。`,
+          solution: `点下面「一键修复」换成「${item.dockMode === 'reparent' ? '影子代点' : '直接放进盒子里'}」再测一次；如果两种都没反应，就点「移出恢复」放回桌面，再把报告发给作者。`,
           fixAction: item.dockMode === 'reparent' ? 'switch-mirror' : 'switch-reparent',
           snippet: JSON.stringify({ sig, trace: item.lastTriggerTrace, snapshot: snap }, null, 2),
         });
@@ -5401,11 +5408,11 @@
       issues.push({
         severity: 'warn',
         code: 'ERR_THIRD_PARTY_DOCK_CONFLICT',
-        title: `检测到其他悬浮收纳插件共存 (${conflictBoxes.join(', ')})`,
+        title: `发现别的收纳盒也在同时开着，可能会抢图标打架`,
         sig: '',
         targetName: '全局环境',
-        reason: '多个悬浮窗收纳插件同时抢夺/隐藏同一个悬浮球 DOM，会导致悬浮窗闪烁、失灵或消失。',
-        solution: '建议只保留一个悬浮窗收纳扩展，或在另一个收纳插件中将冲突悬浮窗加入白名单/忽略。',
+        reason: '同时开了好几个悬浮球收纳插件，大家一起抢同一个小图标，容易闪烁、消失或者点不开。',
+        solution: '建议只留一个收纳盒，或者在另一个收纳插件里把冲突的图标放行。',
         fixAction: null,
         snippet: JSON.stringify({ conflictSelectors: conflictBoxes }, null, 2),
       });
@@ -5421,11 +5428,11 @@
       issues.push({
         severity: 'info',
         code: 'ERR_RESTORE_MISSING',
-        title: `有 ${missingSaved.length} 个已记住的悬浮窗当前未在页面找到`,
+        title: `有 ${missingSaved.length} 个以前收过的图标，这回没找到`,
         sig: missingSaved[0].sig,
         targetName: missingSaved.map((m) => m.label).slice(0, 3).join('、'),
-        reason: '对应扩展可能尚未加载完成、已被禁用，或更新后修改了 DOM ID/类名导致指纹失配。',
-        solution: '如果该扩展仍在屏幕外显示，请点顶部「+」手动重新拾取；若确认已卸载/停用，可点击「一键修复」清理失效指纹。',
+        reason: '这几个插件可能在这台设备上没开、已经卸载，或者更新后换了名字。',
+        solution: '如果它还在屏幕外面飘着，点顶部「+」重新收一次就行；如果已经不用了，点「一键修复」清理掉旧记录。',
         fixAction: 'prune-missing-saved',
         snippet: JSON.stringify(missingSaved.slice(0, 8), null, 2),
       });
@@ -5437,11 +5444,11 @@
       issues.push({
         severity: 'error',
         code: 'ERR_RUNTIME_EXCEPTION',
-        title: `捕获到 ${diagRuntimeErrors.length} 条页面/脚本运行时报错`,
+        title: `刚才记下了 ${diagRuntimeErrors.length} 条运行小报错`,
         sig: '',
         targetName: recent[0].scope,
-        reason: `最新错误：${recent[0].message}`,
-        solution: '请复制下方完整错误报告（含错误堆栈），提交给「玻璃收纳盒」或报错脚本的开发者排查。',
+        reason: `最新一条提示：${recent[0].message}`,
+        solution: '点上面的「复制错误报告给开发者」，直接发给作者排查就行，不用自己折腾。',
         fixAction: null,
         snippet: recent.map((e) => `[${e.time}] (${e.code} @ ${e.scope}) ${e.message}${e.extra?.location ? ' @ ' + e.extra.location : ''}${e.stack ? '\n' + e.stack : ''}`).join('\n---\n'),
       });
@@ -5596,21 +5603,22 @@
 
   function buildDiagnosticReportText(res) {
     const r = res || runDiagnosticScan();
+    const sevLabel = (sev) => (sev === 'error' ? '需要处理' : (sev === 'warn' ? '小注意' : '小提醒'));
+    const devLabel = r.env.deviceProfile === 'mobile' ? '手机' : (r.env.deviceProfile === 'tablet' ? '平板' : '电脑');
     const lines = [
-      `### 玻璃收纳盒诊断报告 (Glass Storage Box v${r.version})`,
-      `- 扫描时间：${r.scannedAt}`,
-      `- 运行环境：视口 ${r.env.viewport} | 触控 ${r.env.isTouch ? '是' : '否'} | 已收纳 ${r.env.dockedCount} 项 | 已记住 ${r.env.rememberedCount} 项`,
-      `- UA：${r.env.userAgent}`,
+      `### 玻璃收纳盒体检报告 (v${r.version})`,
+      `- 体检时间：${r.scannedAt}`,
+      `- 当前设备：${devLabel}（屏幕 ${r.env.viewport}，${r.env.isTouch ? '触屏' : '键鼠'}）｜盒里收了 ${r.env.dockedCount} 个图标（共记住 ${r.env.rememberedCount} 个）`,
       '',
-      `#### 一、扫描发现的问题（共 ${r.issues.length} 项）`,
+      `#### 一、宝宝也能看懂的体检结论（共 ${r.issues.length} 条）`,
     ];
     if (r.issues.length === 0) {
-      lines.push('- 未发现结构性冲突或异常。若某个悬浮窗仍打不开，请使用诊断页的「测试点击」或尝试切换「原生直移 / 镜像代理」。');
+      lines.push('- 太棒啦！盒里所有小图标都很健康，没有发现冲突。如果还有哪个点不开，点一下它的「测试点击」或换一种模式试试就行。');
     } else {
       r.issues.forEach((it, idx) => {
-        lines.push(`${idx + 1}. **[${it.severity.toUpperCase()}][${it.code}]** ${it.title}`);
-        lines.push(`   - 原因：${it.reason}`);
-        lines.push(`   - 建议方案：${it.solution}`);
+        lines.push(`${idx + 1}. **【${sevLabel(it.severity)}】** ${it.title}`);
+        lines.push(`   - 怎么回事：${it.reason}`);
+        lines.push(`   - 怎么办：${it.solution}`);
       });
     }
     lines.push('', '#### 二、错误代码与节点快照（请完整复制提交给开发者）', '```json');
@@ -5691,35 +5699,35 @@
       <div class="st-diag-wrap">
         <div class="st-diag-summary">
           <div class="st-diag-summary-stats">
-            ${errCount > 0 ? `<span class="st-diag-pill is-error">异常 ${errCount}</span>` : ''}
-            ${warnCount > 0 ? `<span class="st-diag-pill is-warn">警告 ${warnCount}</span>` : ''}
-            ${errCount === 0 && warnCount === 0 ? `<span class="st-diag-pill is-ok">状态健康</span>` : ''}
-            <span style="opacity:0.72;">共检 ${res.env.dockedCount} 个悬浮窗</span>
+            ${errCount > 0 ? `<span class="st-diag-pill is-error">需处理 ${errCount}</span>` : ''}
+            ${warnCount > 0 ? `<span class="st-diag-pill is-warn">小注意 ${warnCount}</span>` : ''}
+            ${errCount === 0 && warnCount === 0 ? `<span class="st-diag-pill is-ok">一切正常</span>` : ''}
+            <span style="opacity:0.72;">共检查 ${res.env.dockedCount} 个图标</span>
           </div>
-          <button type="button" class="st-dock-ghost-btn" data-diag-action="rescan" style="padding:4px 9px;font-size:11px;">重新扫描</button>
+          <button type="button" class="st-dock-ghost-btn" data-diag-action="rescan" style="padding:4px 9px;font-size:11px;">重新体检</button>
         </div>
 
         <div class="st-diag-actions-row">
-          ${fixableIssues.length > 0 ? `<button type="button" class="st-dock-primary-btn" data-diag-action="fix-all" style="flex:1;">一键修复 (${fixableIssues.length})</button>` : ''}
-          <button type="button" class="st-dock-ghost-btn" data-diag-action="copy-report" style="flex:1;">复制错误报告给开发者</button>
+          ${fixableIssues.length > 0 ? `<button type="button" class="st-dock-primary-btn" data-diag-action="fix-all" style="flex:1;">一键帮我修好 (${fixableIssues.length})</button>` : ''}
+          <button type="button" class="st-dock-ghost-btn" data-diag-action="copy-report" style="flex:1;">复制体检报告给作者</button>
         </div>
 
         <div class="st-dock-field">
-          <span class="st-dock-field-label">扫描结果与解决方案</span>
+          <span class="st-dock-field-label">体检结果（大白话说明）</span>
           <div class="st-diag-issue-list">
             ${res.issues.length === 0 ? `
               <div class="st-diag-card is-info">
-                <div class="st-diag-card-head"><span>未发现明显代码或样式冲突</span></div>
-                <div>如果仍有某个悬浮窗收入盒子后点不开，请在下方列表点击对应项的「测试点击」，系统将追踪真实点击链路并生成排查代码。</div>
+                <div class="st-diag-card-head"><span>太棒啦！所有小图标都很健康</span></div>
+                <div>如果还有哪个图标收进盒子后点不开，点下面对应项的「测试点击」，盒子会自动帮你查清楚原因。</div>
               </div>
             ` : res.issues.map((it, idx) => `
               <div class="st-diag-card is-${it.severity}">
                 <div class="st-diag-card-head">
                   <span>${escapeHtml(it.title)}</span>
-                  <span class="st-diag-code-badge">${escapeHtml(it.code)}</span>
+                  <span class="st-diag-code-badge">${escapeHtml(it.severity === 'error' ? '需处理' : (it.severity === 'warn' ? '小注意' : '小提醒'))}</span>
                 </div>
-                <div><strong>问题原因：</strong>${escapeHtml(it.reason)}</div>
-                <div class="st-diag-card-sol"><strong>解决方法：</strong>${escapeHtml(it.solution)}</div>
+                <div><strong>怎么回事：</strong>${escapeHtml(it.reason)}</div>
+                <div class="st-diag-card-sol"><strong>怎么办：</strong>${escapeHtml(it.solution)}</div>
                 ${it.snippet ? `<pre class="st-diag-snippet">${escapeHtml(it.snippet)}</pre>` : ''}
                 ${it.fixAction ? `<div><button type="button" class="st-chip-btn is-active" data-diag-fix-idx="${idx}">一键修复此项</button></div>` : ''}
               </div>
