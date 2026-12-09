@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.1.1 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.1.2 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,17 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.1.1';
+  const SCRIPT_VERSION = '2.1.2';
   const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.1.2',
+      date: '2026-12-10',
+      items: [
+        '【修复父子重复指纹恢复顺序导致误收外层面板容器】restoreRememberedBalls() 先收集本轮命中的所有候选节点，若多个已记住指纹互为父子包含关系（如 div#living-japan-floating-control 包含 button#living-japan-open），优先收纳更精准的内层触发按钮并跳过外层复合面板容器，彻底避免整块面板文本被误收与 INFO_MULTI_INTERACTIVE_CHILDREN 告警。',
+      ],
+    },
     {
       version: '2.1.1',
       date: '2026-12-10',
@@ -2074,15 +2081,24 @@
     const beforeCount = dockedItems.size;
     isBatchDocking = true;
     try {
+      const matchedCandidates = [];
       for (const [sig, fp] of entries) {
         if (!fp || state.ignored.includes(sig) || isSavedBallCoveredByDocked(sig, fp)) continue;
         const found = findElementByFingerprint(fp);
         if (found && found.isConnected && !isElParked(found) && found.getAttribute('data-st-dock-reparented') !== '1') {
-          const ok = dockElement(found, false, { hostId: fp.hostId || '', forceSourceType: fp.sourceType || '', fromRestore: true, preferredSig: sig });
-          if (!ok && !dockedItems.has(sig)) pending++;
+          matchedCandidates.push({ sig, fp, el: found });
         } else {
           pending++;
         }
+      }
+      // 若多个已记住指纹在本轮命中了互为父子包含关系的 DOM 节点（如外层复合容器与内层真实按钮），优先收纳内层精准按钮，跳过外层容器
+      const filteredCandidates = matchedCandidates.filter((cand) => {
+        return !matchedCandidates.some((other) => other !== cand && other.el !== cand.el && cand.el.contains(other.el));
+      });
+      for (const { sig, fp, el: found } of filteredCandidates) {
+        if (isSavedBallCoveredByDocked(sig, fp)) continue;
+        const ok = dockElement(found, false, { hostId: fp.hostId || '', forceSourceType: fp.sourceType || '', fromRestore: true, preferredSig: sig });
+        if (!ok && !isSavedBallCoveredByDocked(sig, fp)) pending++;
       }
     } finally {
       isBatchDocking = false;
