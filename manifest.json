@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "3087de7a887975f19aafb86b2b3f748b967e74739ae903da71e289f6c94c1172",
   "changelog": [
+    {
+      "version": "2.1.1",
+      "date": "2026-12-10",
+      "items": [
+        "【修复外壳型悬浮球点击无响应（如 om-fab-main）】增强 resolveClickTarget：当外层 DIV 自身为 pointer-events: none 外壳或不含原生 <button> 时，自动下钻定位内部可点击子按钮（如 #om-fab-main-btn、cursor: pointer 或带框架点击事件的子节点），彻底解决事件只派发到外壳不触发内部按钮的问题。",
+        "【消除重复/父子指纹导致的假性缺失告警】新增 isSavedBallCoveredByDocked 判定：若已记住指纹对应的节点与当前已收纳项同 ID 或互为父子容器（如 living-japan-floating-control 与 living-japan-open、om-fab-main-btn 与 om-fab-main），不再误报 ERR_RESTORE_MISSING 或空转心跳恢复；同时为真正失效的旧指纹提供「一键清理失效指纹」修复项。"
+      ]
+    },
     {
       "version": "2.1.0",
       "date": "2026-12-10",
