@@ -5,10 +5,12 @@ import {
   hostWin,
   doc,
   ROOT_ID,
+  EXCLUDED_IDS,
   REMEMBERED_RESTORE_TIMEOUT_MS,
   state,
   runtime,
   dockedItems,
+  getOwnScriptId,
   saveState,
   updatePreHideStyles,
   getViewportSize,
@@ -24,33 +26,7 @@ import {
 } from './dockEngine.js';
 import { updateCounts } from './ui.js';
 
-export const EXCLUDED_IDS = new Set([
-  ROOT_ID,
-  'top-bar',
-  'top-settings-holder',
-  'sheld',
-  'chat',
-  'form_sheld',
-  'send_form',
-  'left-nav-panel',
-  'right-nav-panel',
-  'movingDivs',
-  'dialogue_popup',
-  'shadow_popup',
-  'toast-container',
-  'loading_spinner',
-  'bg1',
-  'bg_custom',
-  'curtain',
-  'preloader',
-  'scroll_to_bottom',
-  'chat_scroll_to_bottom',
-  'world_popup',
-  'character_popup',
-  'extensions_settings',
-  'extensions_settings2',
-  'capture-mode-overlay',
-]);
+export { EXCLUDED_IDS };
 
 export const EXCLUDED_TAGS = new Set([
   'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'IFRAME', 'HTML', 'HEAD', 'BODY', 'TEMPLATE',
@@ -324,33 +300,33 @@ export function hasPendingRememberedBalls() {
 const RESTORE_COOLDOWN_MS = 300;
 
 export function scheduleRestoreRememberedBalls() {
-  if (isCleanedUp || restoreScheduledRaf || !hasPendingRememberedBalls()) return;
-  restoreScheduledRaf = true;
+  if (runtime.isCleanedUp || runtime.restoreScheduledRaf || !hasPendingRememberedBalls()) return;
+  runtime.restoreScheduledRaf = true;
   hostWin.requestAnimationFrame(() => {
-    restoreScheduledRaf = false;
-    if (!isCleanedUp) restoreRememberedBalls();
+    runtime.restoreScheduledRaf = false;
+    if (!runtime.isCleanedUp) restoreRememberedBalls();
   });
 }
 
 export function restoreRememberedBalls({ force = false } = {}) {
-  if (isCleanedUp || isRestoringRemembered) return 0;
+  if (runtime.isCleanedUp || runtime.isRestoringRemembered) return 0;
   const now = Date.now();
-  if (!force && (restoreRanThisFrame || (now - lastRestoreRunAt < RESTORE_COOLDOWN_MS))) {
+  if (!force && (runtime.restoreRanThisFrame || (now - runtime.lastRestoreRunAt < RESTORE_COOLDOWN_MS))) {
     return 0;
   }
   const entries = Object.entries(state.savedBalls || {});
   if (entries.length === 0) return 0;
 
-  isRestoringRemembered = true;
-  restoreRanThisFrame = true;
-  lastRestoreRunAt = now;
+  runtime.isRestoringRemembered = true;
+  runtime.restoreRanThisFrame = true;
+  runtime.lastRestoreRunAt = now;
   hostWin.requestAnimationFrame(() => {
-    restoreRanThisFrame = false;
+    runtime.restoreRanThisFrame = false;
   });
 
   let pending = 0;
   const beforeCount = dockedItems.size;
-  isBatchDocking = true;
+  runtime.isBatchDocking = true;
   try {
     const matchedCandidates = [];
     for (const [sig, fp] of entries) {
@@ -386,14 +362,14 @@ export function restoreRememberedBalls({ force = false } = {}) {
       if (!ok && !isSavedBallCoveredByDocked(sig, fp)) pending++;
     }
   } finally {
-    isBatchDocking = false;
-    isRestoringRemembered = false;
+    runtime.isBatchDocking = false;
+    runtime.isRestoringRemembered = false;
   }
   if (dockedItems.size !== beforeCount) {
     saveState();
     updatePreHideStyles();
     updateCounts();
-    if (isOpen) flushDirtyIcons();
+    if (runtime.isOpen) flushDirtyIcons();
   }
   return pending;
 }
@@ -664,10 +640,10 @@ export function findMatchingExtensionDrawerTitle(el) {
 
 export function getTavernScriptEntries() {
   const now = Date.now();
-  if (cachedScriptMeta && now - cachedScriptMetaAt < 5000) return cachedScriptMeta;
+  if (runtime.cachedScriptMeta && now - runtime.cachedScriptMetaAt < 5000) return runtime.cachedScriptMeta;
   const list = [];
   try {
-    const th = hostWin.TavernHelper || (typeof TavernHelper !== 'undefined' ? TavernHelper : null);
+    const th = hostWin.TavernHelper || (typeof globalThis.TavernHelper !== 'undefined' ? globalThis.TavernHelper : null);
     if (th && typeof th.getScriptTrees === 'function') {
       const walk = (nodes) => {
         if (!Array.isArray(nodes)) return;
@@ -688,8 +664,8 @@ export function getTavernScriptEntries() {
       }
     }
   } catch (_) {}
-  cachedScriptMeta = list;
-  cachedScriptMetaAt = now;
+  runtime.cachedScriptMeta = list;
+  runtime.cachedScriptMetaAt = now;
   return list;
 }
 
@@ -1090,8 +1066,8 @@ export function inspectContainerElement(el) {
 }
 
 export function scanFloatingElements() {
-  if (isScanning || isCleanedUp) return;
-  isScanning = true;
+  if (runtime.isScanning || runtime.isCleanedUp) return;
+  runtime.isScanning = true;
   try {
     pruneDeadItems();
     syncExpandedStates();
@@ -1124,7 +1100,7 @@ export function scanFloatingElements() {
     } catch (_) {}
 
     const beforeCount = dockedItems.size;
-    isBatchDocking = true;
+    runtime.isBatchDocking = true;
     try {
       for (const el of topNodes) {
         try {
@@ -1132,20 +1108,20 @@ export function scanFloatingElements() {
         } catch (_) {}
       }
     } finally {
-      isBatchDocking = false;
+      runtime.isBatchDocking = false;
     }
     if (dockedItems.size !== beforeCount) {
       saveState();
       updateCounts();
     }
   } finally {
-    isScanning = false;
+    runtime.isScanning = false;
   }
 }
 
 export function scheduleScan(delay = 450) {
-  if (isCleanedUp) return;
-  if (scanTimer) hostWin.clearTimeout(scanTimer);
-  scanTimer = hostWin.setTimeout(scanFloatingElements, delay);
+  if (runtime.isCleanedUp) return;
+  if (runtime.scanTimer) hostWin.clearTimeout(runtime.scanTimer);
+  runtime.scanTimer = hostWin.setTimeout(scanFloatingElements, delay);
 }
 

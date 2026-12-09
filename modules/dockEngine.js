@@ -15,6 +15,7 @@ import {
   containerObservers,
   elementStyleObservers,
   extraObservers,
+  diagRuntimeErrors,
   saveState,
   updatePreHideStyles,
   resolveItemCustomIconUrl,
@@ -32,6 +33,8 @@ import {
   isElementExpandedPanel,
   hasLargeVisibleChild,
   isHardForbiddenZone,
+  isForbiddenZone,
+  isExcludedElement,
   buildBallFingerprint,
   promoteToClickableFloatingOwner,
   scanFloatingElements,
@@ -357,9 +360,11 @@ export function hasFrameworkVdomMarker(el) {
     return false;
   };
   if (checkNode(el)) return true;
-  const p = el.parentElement;
-  if (p && p !== doc.body && p !== doc.documentElement) {
-    if (p.id === 'app' || p.id === 'root' || checkNode(p)) return true;
+  // 向上检查最多 5 层祖先，防止嵌套在多层包装器内的 React/Vue/Svelte 节点被误直移导致框架 removeChild 崩溃
+  let cur = el.parentElement;
+  for (let depth = 0; depth < 5 && cur && cur !== doc.body && cur !== doc.documentElement; depth++) {
+    if (cur.id === 'app' || cur.id === 'root' || checkNode(cur)) return true;
+    cur = cur.parentElement;
   }
   return false;
 }
@@ -491,10 +496,18 @@ export function mountNativeReparent(item) {
     origH = Math.max(20, Math.min(160, rect.height || 44));
   } catch (_) {}
 
+  const REPARENT_PROPS = ['position', 'top', 'left', 'right', 'bottom', 'margin', 'z-index', 'transform'];
+  const savedProps = {};
+  for (const prop of REPARENT_PROPS) {
+    savedProps[prop] = {
+      val: el.style?.getPropertyValue?.(prop) || '',
+      prio: el.style?.getPropertyPriority?.(prop) || '',
+    };
+  }
   const record = {
     originalParent: el.parentNode,
     originalNextSibling: el.nextSibling,
-    originalCssText: el.style ? el.style.cssText : '',
+    savedProps,
     origW,
     origH,
   };
@@ -555,7 +568,13 @@ export function unmountNativeReparent(item) {
   el.removeAttribute('data-st-dock-reparented');
 
   try {
-    if (el.style) el.style.cssText = reparentRecord.originalCssText || '';
+    // 仅还原收纳盒改写过的 8 个定位样式属性，不整段覆盖 cssText，避免抹掉原插件期间更新的状态样式
+    if (el.style && reparentRecord.savedProps) {
+      for (const [prop, info] of Object.entries(reparentRecord.savedProps)) {
+        if (info.val) el.style.setProperty(prop, info.val, info.prio);
+        else el.style.removeProperty(prop);
+      }
+    }
   } catch (_) {}
 
   runtime.isInternalReparenting = true;
@@ -847,7 +866,7 @@ export function cloneNodeWithStyles(srcNode, depth = 0, budget = { count: 0, max
     try {
       const poster = srcNode.getAttribute('poster');
       const img = doc.createElement('img');
-      if (poster) {
+      if (poster && isSafeImageUrl(poster)) {
         img.src = poster;
       } else if (srcNode.videoWidth > 0 && srcNode.videoHeight > 0) {
         const cv = doc.createElement('canvas');
@@ -911,8 +930,10 @@ export function cloneNodeWithStyles(srcNode, depth = 0, budget = { count: 0, max
 
   if (tag === 'IMG') {
     budget.count += 1;
+    const rawSrc = srcNode.currentSrc || srcNode.src || srcNode.getAttribute('src') || '';
+    if (!rawSrc || !isSafeImageUrl(rawSrc)) return null;
     const imgClone = doc.createElement('img');
-    imgClone.src = srcNode.currentSrc || srcNode.src || srcNode.getAttribute('src') || '';
+    imgClone.src = rawSrc;
     imgClone.alt = srcNode.alt || '';
     const r = srcNode.getBoundingClientRect();
     imgClone.style.width = r.width > 0 ? `${r.width}px` : (cs.width !== 'auto' ? cs.width : '100%');
@@ -1204,7 +1225,7 @@ export function hasFrameworkClickProps(node) {
 }
 
 export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType = '') {
-  const resolvedType = pointerType || lastUserPointerType || (isPrimaryTouchDevice() ? 'touch' : 'mouse');
+  const resolvedType = pointerType || runtime.lastUserPointerType || (isPrimaryTouchDevice() ? 'touch' : 'mouse');
   const isTouchInput = resolvedType === 'touch';
   const pType = isTouchInput ? 'touch' : (resolvedType === 'pen' ? 'pen' : 'mouse');
   const baseOpts = { bubbles: true, cancelable: true, composed: true, view: hostWin, clientX: cx, clientY: cy, button: 0, detail: 1 };
@@ -1362,7 +1383,7 @@ export function triggerOriginalElement(item, pointerType = '') {
     recordDiagError('ERR_TRIGGER_DISPATCH', 'triggerOriginalElement', `触发悬浮窗 ${item.sig} 失败`, err, { sig: item.sig });
   } finally {
     const checkPark = () => {
-      if (isCleanedUp || !el.isConnected) return;
+      if (runtime.isCleanedUp || !el.isConnected) return;
       if (isElementExpandedPanel(el)) {
         item.expandedOpen = true;
         item.collapseMissCount = 0;
@@ -1404,7 +1425,7 @@ export function triggerOriginalElement(item, pointerType = '') {
     if (needSecondTap) {
       // 二次唤醒点击期间同样保持 isDispatchingClick 与 pointer-events 解锁状态
       setManagedTimeout(() => {
-        if (!isCleanedUp && el.isConnected) {
+        if (!runtime.isCleanedUp && el.isConnected) {
           try {
             unlockPointerForDispatch(el);
             dispatchTapSequence(target, cx, cy, el, pointerType);
@@ -1516,7 +1537,6 @@ export function dockElement(el, forceManual = false, meta = {}) {
       const oldEl = prev.el;
       if (oldEl) {
         removeDragNeutralizer(oldEl);
-        removeStyleProxyLock(oldEl);
         nativeReparentMetaMap.delete(oldEl);
         try { oldEl.removeAttribute('data-st-dock-reparented'); } catch (_) {}
         try { delete oldEl.dataset.stDockSig; } catch (_) {}
@@ -1531,7 +1551,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
       prev.expandedOpen = false;
       el.dataset.stDockSig = sig;
       parkEl(el);
-      if (isOpen) renderItemIcon(prev);
+      if (runtime.isOpen) renderItemIcon(prev);
       else prev.iconDirty = true;
     }
     return true;
@@ -1577,7 +1597,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
   editBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     e.preventDefault();
-    editingSig = sig;
+    runtime.editingSig = sig;
     switchSubView('item-editor');
   });
 
@@ -1603,14 +1623,14 @@ export function dockElement(el, forceManual = false, meta = {}) {
     expandedOpen: false,
     dockMode: useReparent ? 'reparent' : 'mirror',
     reparentRecord: null,
-    iconDirty: !useReparent && !isOpen,
+    iconDirty: !useReparent && !runtime.isOpen,
   };
 
   el.dataset.stDockSig = sig;
   if (useReparent) {
     mountNativeReparent(item);
   } else {
-    if (isOpen) {
+    if (runtime.isOpen) {
       renderItemIcon(item);
       item.iconDirty = false;
     }
@@ -1625,7 +1645,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
   }
 
   slotEl.addEventListener('click', (e) => {
-    if (isSortMode) return;
+    if (runtime.isSortMode) return;
     if (e.target.closest('.st-dock-slot-badge-btn')) return;
 
     if (!isDockedElementAlive(item.el)) {
@@ -1643,7 +1663,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
         try {
           const t = resolveClickTarget(item.el);
           const r = t.getBoundingClientRect();
-          dispatchTapSequence(t, r.left + r.width / 2 || 20, r.top + r.height / 2 || 20, item.el, e.pointerType || lastUserPointerType);
+          dispatchTapSequence(t, r.left + r.width / 2 || 20, r.top + r.height / 2 || 20, item.el, e.pointerType || runtime.lastUserPointerType);
         } catch (err) {
           recordDiagError('ERR_REPARENT_FALLBACK_CLICK', 'slotEl.click', `直移槽位补发点击失败: ${sig}`, err, { sig });
         }
@@ -1658,7 +1678,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
       };
       // 若原生直移节点点击后在自身内部展开成了大面板，自动切换为镜像代理并放行原位显示，避免被 46px 槽位/收起面板裁切
       setManagedTimeout(() => {
-        if (isCleanedUp || !item.el || !item.el.isConnected || item.dockMode !== 'reparent') return;
+        if (runtime.isCleanedUp || !item.el || !item.el.isConnected || item.dockMode !== 'reparent') return;
         if (isElementExpandedPanel(item.el)) {
           switchItemDockMode(item, 'mirror');
           item.expandedOpen = true;
@@ -1668,7 +1688,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
         }
       }, 120);
       if (state.autoCollapse) {
-        hostWin.setTimeout(() => { if (!isCleanedUp) setPanelOpen(false); }, 20);
+        setManagedTimeout(() => { if (!runtime.isCleanedUp) setPanelOpen(false); }, 20);
       }
       return;
     }
@@ -1681,7 +1701,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
     if (state.autoCollapse) {
       setPanelOpen(false);
     }
-    triggerOriginalElement(item, e.pointerType || lastUserPointerType);
+    triggerOriginalElement(item, e.pointerType || runtime.lastUserPointerType);
   });
 
   dockedItems.set(sig, item);
@@ -1695,10 +1715,10 @@ export function dockElement(el, forceManual = false, meta = {}) {
   if (!state.order.includes(sig)) {
     state.order.push(sig);
   }
-  if (!isBatchDocking) saveState();
+  if (!runtime.isBatchDocking) saveState();
 
   insertSlotByOrder(slotEl, sig);
-  if (!isBatchDocking) updateCounts();
+  if (!runtime.isBatchDocking) updateCounts();
   return true;
 }
 

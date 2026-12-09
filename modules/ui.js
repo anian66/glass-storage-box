@@ -15,6 +15,7 @@ import {
   ORB_SHAPES,
   ORB_ICON_IDB_KEY,
   ICON_IDB_PREFIX,
+  defaultAppearance,
   state,
   runtime,
   dom,
@@ -66,7 +67,7 @@ import {
   refreshAllIcons,
   isElParked,
 } from './dockEngine.js';
-import { renderDiagnosticsPanel, syncDiagBadge } from './diagnostics.js';
+import { renderDiagnosticsPanel, syncDiagBadge, onDiagWinError, onDiagRejection } from './diagnostics.js';
 
 export function applyAppearanceVars() {
   if (!dom.rootEl) return;
@@ -1636,13 +1637,23 @@ export function parseGithubRepo(rawSource) {
   return m ? m[1] : '';
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const ctrl = typeof hostWin.AbortController === 'function' ? new hostWin.AbortController() : null;
+  const tid = ctrl ? hostWin.setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    return await hostWin.fetch(url, ctrl ? { ...options, signal: ctrl.signal } : options);
+  } finally {
+    if (tid) hostWin.clearTimeout(tid);
+  }
+}
+
 export async function resolveLatestCommitSha(repo) {
   if (!repo) return '';
   try {
-    const res = await hostWin.fetch(`https://api.github.com/repos/${repo}/commits/main?_t=${Date.now()}`, {
+    const res = await fetchWithTimeout(`https://api.github.com/repos/${repo}/commits/main?_t=${Date.now()}`, {
       cache: 'no-store',
       headers: { Accept: 'application/vnd.github.v3+json' },
-    });
+    }, 6000);
     if (res && res.ok) {
       const data = await res.json();
       if (data && typeof data.sha === 'string' && data.sha.length >= 7) {
@@ -1682,7 +1693,7 @@ export async function fetchFirstOk(urls, asJson = false) {
     try {
       const sep = baseUrl.includes('?') ? '&' : '?';
       const url = `${baseUrl}${sep}_t=${Date.now()}`;
-      const res = await hostWin.fetch(url, { cache: 'no-store' });
+      const res = await fetchWithTimeout(url, { cache: 'no-store' }, 8000);
       if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 'ERR'}`);
       const data = asJson ? await res.json() : await res.text();
       return { data, url: baseUrl };
@@ -2118,6 +2129,15 @@ export function renderAppearancePanel() {
     });
   });
 
+  let apSaveTimer = null;
+  const debouncedSaveState = () => {
+    if (apSaveTimer) hostWin.clearTimeout(apSaveTimer);
+    apSaveTimer = setManagedTimeout(() => {
+      apSaveTimer = null;
+      saveState();
+    }, 250);
+  };
+
   dom.settingsViewEl.querySelectorAll('[data-ap]').forEach((input) => {
     input.addEventListener('input', () => {
       const key = input.dataset.ap;
@@ -2125,7 +2145,7 @@ export function renderAppearancePanel() {
       if (key === 'iconFrostBlur' || key === 'iconFrostOpacity') {
         state.appearance.iconFrostStyle = 'custom';
       }
-      saveState();
+      debouncedSaveState();
       applyAppearanceVars();
       if (key === 'orbColorHex') {
         dom.settingsViewEl.querySelector('[data-orb-color-reset]')?.classList.remove('is-active');
@@ -2624,6 +2644,8 @@ export function insertSlotByOrder(slotEl, sig) {
 // ==================== 拖拽自由排序 ====================
 
 let sortDrag = null;
+let sortMoveRaf = false;
+let sortLastEvent = null;
 
 export function onGridPointerDown(e) {
   if (!runtime.isSortMode) return;
@@ -2662,23 +2684,31 @@ export function onGridPointerDown(e) {
 export function onSortPointerMove(e) {
   if (!sortDrag) return;
   e.preventDefault();
-  const { slot, ghost, offsetX, offsetY } = sortDrag;
-  ghost.style.left = `${e.clientX - offsetX}px`;
-  ghost.style.top = `${e.clientY - offsetY}px`;
+  sortLastEvent = { clientX: e.clientX, clientY: e.clientY };
+  if (sortMoveRaf) return;
+  sortMoveRaf = true;
+  hostWin.requestAnimationFrame(() => {
+    sortMoveRaf = false;
+    if (!sortDrag || !sortLastEvent) return;
+    const { slot, ghost, offsetX, offsetY } = sortDrag;
+    const { clientX, clientY } = sortLastEvent;
+    ghost.style.left = `${clientX - offsetX}px`;
+    ghost.style.top = `${clientY - offsetY}px`;
 
-  const slots = Array.from(dom.gridEl.querySelectorAll('.st-dock-slot')).filter((s) => s.style.display !== 'none');
-  for (const target of slots) {
-    if (target === slot) continue;
-    const r = target.getBoundingClientRect();
-    if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-      const all = Array.from(dom.gridEl.children);
-      const srcIdx = all.indexOf(slot);
-      const dstIdx = all.indexOf(target);
-      if (srcIdx < dstIdx) dom.gridEl.insertBefore(slot, target.nextSibling);
-      else dom.gridEl.insertBefore(slot, target);
-      break;
+    const slots = Array.from(dom.gridEl.querySelectorAll('.st-dock-slot')).filter((s) => s.style.display !== 'none');
+    for (const target of slots) {
+      if (target === slot) continue;
+      const r = target.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        const all = Array.from(dom.gridEl.children);
+        const srcIdx = all.indexOf(slot);
+        const dstIdx = all.indexOf(target);
+        if (srcIdx < dstIdx) dom.gridEl.insertBefore(slot, target.nextSibling);
+        else dom.gridEl.insertBefore(slot, target);
+        break;
+      }
     }
-  }
+  });
 }
 
 export function onSortPointerUp() {
@@ -2820,18 +2850,29 @@ export function hitTestReleasedElement(clientX, clientY) {
   return null;
 }
 
+let pickHoverRaf = false;
+let pickHoverLast = null;
+
 export function onPickHover(e) {
   if (!runtime.isPickMode || isEventInsideDock(e)) return;
-  const releasedHit = hitTestReleasedElement(e.clientX, e.clientY);
-  const candidate = releasedHit ? releasedHit.el : findPickableFloatingTarget(resolveComposedTarget(e));
-  if (runtime.highlightedEl && runtime.highlightedEl !== candidate) {
-    runtime.highlightedEl.classList.remove('st-dock-pick-highlight');
-    runtime.highlightedEl = null;
-  }
-  if (candidate) {
-    runtime.highlightedEl = candidate;
-    runtime.highlightedEl.classList.add('st-dock-pick-highlight');
-  }
+  pickHoverLast = { x: e.clientX, y: e.clientY, target: resolveComposedTarget(e) };
+  if (pickHoverRaf) return;
+  pickHoverRaf = true;
+  hostWin.requestAnimationFrame(() => {
+    pickHoverRaf = false;
+    if (!runtime.isPickMode || !pickHoverLast) return;
+    const { x, y, target } = pickHoverLast;
+    const releasedHit = hitTestReleasedElement(x, y);
+    const candidate = releasedHit ? releasedHit.el : findPickableFloatingTarget(target);
+    if (runtime.highlightedEl && runtime.highlightedEl !== candidate) {
+      runtime.highlightedEl.classList.remove('st-dock-pick-highlight');
+      runtime.highlightedEl = null;
+    }
+    if (candidate) {
+      runtime.highlightedEl = candidate;
+      runtime.highlightedEl.classList.add('st-dock-pick-highlight');
+    }
+  });
 }
 
 export function onPickSuppressEvent(e) {
@@ -2926,11 +2967,11 @@ export function setPickMode(active) {
     }
     hostWin.removeEventListener('pointerover', onPickHover, true);
     if (wasActive && pickedTotal > 0) {
-      hostWin.setTimeout(() => {
+      setManagedTimeout(() => {
         if (!runtime.isCleanedUp && !runtime.isPickMode) setPanelOpen(true);
       }, 60);
     }
-    hostWin.setTimeout(() => {
+    setManagedTimeout(() => {
       if (!runtime.isPickMode) {
         hostWin.removeEventListener('pointerdown', onPickPointerDown, true);
         for (const evt of PICK_BLOCK_EVENTS) {

@@ -252,6 +252,9 @@ export function init() {
     if (runtime.isOpen) flushDirtyIcons();
   };
   hostWin.addEventListener('load', onWinLoad, { once: true });
+  externalEventCleanups.push(() => {
+    try { hostWin.removeEventListener('load', onWinLoad); } catch (_) {}
+  });
 
   const onTavernLifecycleEvent = () => {
     if (runtime.isCleanedUp) return;
@@ -411,6 +414,7 @@ export function init() {
   const onTopMutation = (mutations) => {
     if (runtime.isInternalReparenting) return;
     let needFallbackScan = false;
+    let hadRemovedNodes = false;
     const autoMode = shouldAutoDiscover();
     const pendingRemembered = hasPendingRememberedBalls();
     for (const m of mutations) {
@@ -427,9 +431,12 @@ export function init() {
         }
         if (autoMode || pendingRemembered) needFallbackScan = true;
       }
-      if (m.removedNodes && m.removedNodes.length > 0 && dockedItems.size > 0) {
-        pruneDeadItems();
+      if (m.removedNodes && m.removedNodes.length > 0) {
+        hadRemovedNodes = true;
       }
+    }
+    if (hadRemovedNodes && dockedItems.size > 0) {
+      pruneDeadItems();
     }
     if (needFallbackScan) {
       if (autoMode) {

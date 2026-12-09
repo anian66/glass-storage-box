@@ -410,6 +410,34 @@ runtime.updateRuntime = {
 
 export const STORAGE_KEY = 'st_glass_storage_box_v4';
 export const ROOT_ID = 'st-glass-dock-root';
+
+export const EXCLUDED_IDS = new Set([
+  ROOT_ID,
+  'top-bar',
+  'top-settings-holder',
+  'sheld',
+  'chat',
+  'form_sheld',
+  'send_form',
+  'left-nav-panel',
+  'right-nav-panel',
+  'movingDivs',
+  'dialogue_popup',
+  'shadow_popup',
+  'toast-container',
+  'loading_spinner',
+  'bg1',
+  'bg_custom',
+  'curtain',
+  'preloader',
+  'scroll_to_bottom',
+  'chat_scroll_to_bottom',
+  'world_popup',
+  'character_popup',
+  'extensions_settings',
+  'extensions_settings2',
+  'capture-mode-overlay',
+]);
 export const STYLE_ID = 'st-glass-dock-style';
 export const SHADOW_STYLE_ATTR = 'data-st-dock-shadow-style';
 
@@ -822,25 +850,25 @@ export function updatePreHideStyles() {
       }
     }
     if (knownIds.size === 0) {
-      if (preHideStyleEl && preHideStyleEl.isConnected) preHideStyleEl.remove();
-      preHideStyleEl = null;
+      if (dom.preHideStyleEl && dom.preHideStyleEl.isConnected) dom.preHideStyleEl.remove();
+      dom.preHideStyleEl = null;
       return;
     }
-    if (!preHideStyleEl || !preHideStyleEl.isConnected) {
+    if (!dom.preHideStyleEl || !dom.preHideStyleEl.isConnected) {
       const old = doc.getElementById(PREHIDE_STYLE_ID);
       if (old) old.remove();
-      preHideStyleEl = doc.createElement('style');
-      preHideStyleEl.id = PREHIDE_STYLE_ID;
-      (doc.head || doc.documentElement).appendChild(preHideStyleEl);
+      dom.preHideStyleEl = doc.createElement('style');
+      dom.preHideStyleEl.id = PREHIDE_STYLE_ID;
+      (doc.head || doc.documentElement).appendChild(dom.preHideStyleEl);
     }
     const selectors = Array.from(knownIds).map((id) => `#${id}:not([data-st-dock-open="1"]):not([data-st-dock-reparented="1"])`).join(',\n');
-    preHideStyleEl.textContent = `${selectors} { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; }`;
+    dom.preHideStyleEl.textContent = `${selectors} { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; }`;
   } catch (_) {}
 }
 
 export function getOwnScriptId() {
   try {
-    if (typeof getScriptId === 'function') return String(getScriptId() || '');
+    if (typeof globalThis.getScriptId === 'function') return String(globalThis.getScriptId() || '');
   } catch (_) {}
   try {
     if (typeof hostWin.getScriptId === 'function') return String(hostWin.getScriptId() || '');
@@ -849,13 +877,13 @@ export function getOwnScriptId() {
 }
 
 export function syncStateToScriptVars() {
-  if (scriptVarSyncTimer) hostWin.clearTimeout(scriptVarSyncTimer);
-  scriptVarSyncTimer = hostWin.setTimeout(() => {
-    scriptVarSyncTimer = null;
+  if (runtime.scriptVarSyncTimer) hostWin.clearTimeout(runtime.scriptVarSyncTimer);
+  runtime.scriptVarSyncTimer = hostWin.setTimeout(() => {
+    runtime.scriptVarSyncTimer = null;
     try {
       const sid = getOwnScriptId();
-      const replacer = typeof replaceVariables === 'function' ? replaceVariables : hostWin.replaceVariables;
-      const getter = typeof getVariables === 'function' ? getVariables : hostWin.getVariables;
+      const replacer = typeof globalThis.replaceVariables === 'function' ? globalThis.replaceVariables : hostWin.replaceVariables;
+      const getter = typeof globalThis.getVariables === 'function' ? globalThis.getVariables : hostWin.getVariables;
       if (!sid || typeof replacer !== 'function') return;
       const currentVars = typeof getter === 'function' ? (getter({ type: 'script', script_id: sid }) || {}) : {};
       replacer({
@@ -878,7 +906,7 @@ export function hydrateStateFromScriptVars() {
   try {
     if (Object.keys(state.savedBalls || {}).length > 0 || (state.order || []).length > 0) return false;
     const sid = getOwnScriptId();
-    const getter = typeof getVariables === 'function' ? getVariables : hostWin.getVariables;
+    const getter = typeof globalThis.getVariables === 'function' ? globalThis.getVariables : hostWin.getVariables;
     if (!sid || typeof getter !== 'function') return false;
     const vars = getter({ type: 'script', script_id: sid });
     const bak = vars && vars.glass_dock_backup_v2;
@@ -901,8 +929,8 @@ export function saveState(syncVars = true) {
   try {
     hostWin.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (err) {
-    if (!hasWarnedStorageQuota && (err?.name === 'QuotaExceededError' || err?.code === 22)) {
-      hasWarnedStorageQuota = true;
+    if (!runtime.hasWarnedStorageQuota && (err?.name === 'QuotaExceededError' || err?.code === 22)) {
+      runtime.hasWarnedStorageQuota = true;
       console.warn('[玻璃收纳盒] localStorage 存储空间已满，部分配置可能无法保存，建议清理冗余配置数据。', err);
     }
   }
