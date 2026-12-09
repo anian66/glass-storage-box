@@ -5,12 +5,29 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.0.8",
+  "version": "2.1.0",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "b7e5e94cc285e110eeb4758126c8ce75fbf0eeb01790d611f9cbf820dcc28bb0",
   "changelog": [
+    {
+      "version": "2.1.0",
+      "date": "2026-12-10",
+      "items": [
+        "【止血卡死：恢复防重冷却与节点搬移熔断】为 restoreRememberedBalls() 增加单帧防重与 300ms 冷却节流，并移除全页 img[src] 兜底扫描；在 mountNativeReparent / unmountNativeReparent 的 finally 前调用 takeRecords() 清空自发变更队列，并为原生直移加入频率熔断器（高频往返自动降级为镜像代理）。",
+        "【降低冲突：触控取消补全与样式守护异步化】为 installDragNeutralizer 补齐 pointercancel / touchcancel 监听与清理，防止移动端手势中断导致状态锁死；将 watchDockedElementStyle 的展开检测改为 requestAnimationFrame 异步执行，并在内部属性/样式写入后调用 takeRecords() 消除自激循环。",
+        "【安全与架构收口】彻底移除高危的 localStorage + new Function 热补丁机制（改用 SillyTavern 原生扩展 auto_update 机制更新，保留只读版本检查与更新公告）；将 Base64 自定义图标迁移至 IndexedDB 存储并自动迁移旧配置，彻底释放 localStorage 空间。"
+      ]
+    },
+    {
+      "version": "2.0.9",
+      "date": "2026-12-10",
+      "items": [
+        "【彻底根治整页卡死（致命死循环修复）】修复 v2.0.5~2.0.8 中脚本重建同签名原生直移节点时，unmountNativeReparent 把旧节点放回 document.body 触发 bodyObserver -> tryImmediateRebind -> dockElement 无限互相弹跳（乒乓死循环）导致整个浏览器标签页彻底卡死的致命 Bug；同时为原生直移挂载/卸载加入 isInternalReparenting 重入锁。",
+        "【修复灵动岛/横条悬浮窗被误判为已展开】还原 isExpandedDimensions 仅在常规大面板（>180×120）或非灵动岛悬浮球展开为长条菜单时才判定展开，防止横条灵动岛反复自动解除隐藏。"
+      ]
+    },
     {
       "version": "2.0.8",
       "date": "2026-12-10",
