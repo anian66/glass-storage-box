@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v27 (SillyTavern 悬浮球 & 灵动岛毛玻璃收纳脚本)
+ * 玻璃收纳盒 v2.0.0 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,19 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '1.0.8';
+  const SCRIPT_VERSION = '2.0.0';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.0',
+      date: '2026-12-08',
+      items: [
+        '【收纳一次永久记住】重构启动与持久化引擎：采用「四维指纹（ID / script_id / 类名 / 标题）」+ localStorage 与酒馆脚本变量双写备份。默认开启「仅恢复已收纳项（防冲突）」，刷新酒馆不再全页盲扫重抓，直接秒级精准恢复已记住的悬浮窗；新装插件只需点一次「+」或「↻」即可永久记住。',
+        '【双模智能适配架构】融合原生 DOM 直移与非侵入镜像双引擎：对独立 JS / jQuery 悬浮球自动启用「原生直移 + 样式属性代理锁 + 拖拽免疫」，点击即 100% 浏览器原生 isTrusted 事件，彻底解决盒内功能失效与闪烁；对 React / Vue / Svelte / Shadow DOM / 作用域父容器（如 Living Japan）及画布桌宠（如 Chatu8）自动切入「非侵入镜像代理」，避免 VDOM 崩溃与样式丢失；支持在单项编辑「✎」中随时切换模式。',
+        '【跨插件冲突隔离 & 移动端深度优化】内置第三方收纳盒（如 .edge-panel-root / #capture-mode-overlay）与弹窗隔离盾、AbortController 零残留热卸载、iOS/移动端 touch-action 与安全区/软键盘视口适配，绝不监听 #chat 聊天区，兼顾流畅度与未来扩展兼容性。',
+      ],
+    },
     {
       version: '1.0.8',
       date: '2026-12-08',
@@ -205,6 +214,10 @@
     manualSelectors: [],
     customLabels: {},
     customIcons: {},
+    rememberOnlyMode: true,
+    hasCompletedFirstScan: false,
+    savedBalls: {},
+    itemModes: {},
     autoUpdate: true,
     updateSource: DEFAULT_UPDATE_SOURCE,
     lastUpdateCheck: 0,
@@ -238,6 +251,10 @@
         manualSelectors: sanitizeManualSelectors(p.manualSelectors),
         customLabels: p.customLabels && typeof p.customLabels === 'object' ? p.customLabels : {},
         customIcons: p.customIcons && typeof p.customIcons === 'object' ? p.customIcons : {},
+        rememberOnlyMode: typeof p.rememberOnlyMode === 'boolean' ? p.rememberOnlyMode : true,
+        hasCompletedFirstScan: Boolean(p.hasCompletedFirstScan || (Array.isArray(p.order) && p.order.length > 0) || (p.savedBalls && Object.keys(p.savedBalls).length > 0)),
+        savedBalls: p.savedBalls && typeof p.savedBalls === 'object' ? p.savedBalls : {},
+        itemModes: p.itemModes && typeof p.itemModes === 'object' ? p.itemModes : {},
         appearance: { ...defaultAppearance, ...(p.appearance || {}) },
       };
     } catch (_) {
@@ -260,6 +277,12 @@
           knownIds.add(m[1]);
         }
       }
+      for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
+        if (state.ignored.includes(sig) || !fp || fp.hostId) continue;
+        if (fp.elementId && /^[A-Za-z_][A-Za-z0-9_-]{2,60}$/.test(fp.elementId) && !EXCLUDED_IDS.has(fp.elementId)) {
+          knownIds.add(fp.elementId);
+        }
+      }
       if (knownIds.size === 0) {
         if (preHideStyleEl && preHideStyleEl.isConnected) preHideStyleEl.remove();
         preHideStyleEl = null;
@@ -277,10 +300,71 @@
     } catch (_) {}
   }
 
-  function saveState() {
+  let scriptVarSyncTimer = null;
+  function getOwnScriptId() {
+    try {
+      if (typeof getScriptId === 'function') return String(getScriptId() || '');
+    } catch (_) {}
+    try {
+      if (typeof hostWin.getScriptId === 'function') return String(hostWin.getScriptId() || '');
+    } catch (_) {}
+    return '';
+  }
+
+  function syncStateToScriptVars() {
+    if (scriptVarSyncTimer) hostWin.clearTimeout(scriptVarSyncTimer);
+    scriptVarSyncTimer = hostWin.setTimeout(() => {
+      scriptVarSyncTimer = null;
+      try {
+        const sid = getOwnScriptId();
+        const replacer = typeof replaceVariables === 'function' ? replaceVariables : hostWin.replaceVariables;
+        const getter = typeof getVariables === 'function' ? getVariables : hostWin.getVariables;
+        if (!sid || typeof replacer !== 'function') return;
+        const currentVars = typeof getter === 'function' ? (getter({ type: 'script', script_id: sid }) || {}) : {};
+        replacer({
+          ...currentVars,
+          glass_dock_backup_v2: {
+            savedBalls: state.savedBalls,
+            order: state.order,
+            ignored: state.ignored,
+            manualSelectors: state.manualSelectors,
+            itemModes: state.itemModes,
+            rememberOnlyMode: state.rememberOnlyMode,
+            hasCompletedFirstScan: state.hasCompletedFirstScan,
+          },
+        }, { type: 'script', script_id: sid });
+      } catch (_) {}
+    }, 450);
+  }
+
+  function hydrateStateFromScriptVars() {
+    try {
+      if (Object.keys(state.savedBalls || {}).length > 0 || (state.order || []).length > 0) return false;
+      const sid = getOwnScriptId();
+      const getter = typeof getVariables === 'function' ? getVariables : hostWin.getVariables;
+      if (!sid || typeof getter !== 'function') return false;
+      const vars = getter({ type: 'script', script_id: sid });
+      const bak = vars && vars.glass_dock_backup_v2;
+      if (!bak || typeof bak !== 'object') return false;
+      if (bak.savedBalls && typeof bak.savedBalls === 'object') state.savedBalls = bak.savedBalls;
+      if (Array.isArray(bak.order)) state.order = bak.order;
+      if (Array.isArray(bak.ignored)) state.ignored = bak.ignored;
+      if (Array.isArray(bak.manualSelectors)) state.manualSelectors = sanitizeManualSelectors(bak.manualSelectors);
+      if (bak.itemModes && typeof bak.itemModes === 'object') state.itemModes = bak.itemModes;
+      if (typeof bak.rememberOnlyMode === 'boolean') state.rememberOnlyMode = bak.rememberOnlyMode;
+      if (bak.hasCompletedFirstScan) state.hasCompletedFirstScan = true;
+      saveState(false);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function saveState(syncVars = true) {
     try {
       hostWin.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (_) {}
+    if (syncVars) syncStateToScriptVars();
   }
 
   // ==================== 预设功能图标库 ====================
@@ -490,6 +574,7 @@
     'character_popup',
     'extensions_settings',
     'extensions_settings2',
+    'capture-mode-overlay',
   ]);
 
   const EXCLUDED_TAGS = new Set([
@@ -520,9 +605,17 @@
     '.mes_text',
     '.st-local-editor-container',
     '.le-block',
+    '.edge-panel-root',
+    '.capture-mode-overlay',
+    '#capture-mode-overlay',
+    '.captured-balls-container',
+    '.swal2-container',
+    '.popup',
+    '.drawer-content',
+    '[data-st-dock-ignore="true"]',
   ].join(',');
 
-  const EXCLUDED_TOKEN_RE = /(drawer-content|toast|toastr|swal|sweet-alert|banner|context-?menu|backdrop|inline-?edit|local-?edit|partial-?edit|le-block|mes_text|mes_block|resize-handle|page-nav)/i;
+  const EXCLUDED_TOKEN_RE = /(drawer-content|toast|toastr|swal|sweet-alert|banner|context-?menu|backdrop|inline-?edit|local-?edit|partial-?edit|le-block|mes_text|mes_block|resize-handle|page-nav|edge-panel-root|capture-mode-overlay|captured-balls-container)/i;
 
   const ACTION_BTN_TEXT_RE = /^(×|✕|✖|x|close|关闭|取消|确认|保存|确定|ok|cancel)$/i;
 
@@ -826,8 +919,479 @@
 
   function isElParked(el) {
     if (!el || el.nodeType !== 1) return false;
-    return el.classList.contains('st-dock-parked') || el.getAttribute('data-st-dock-parked') === '1';
+    return el.classList.contains('st-dock-parked') || el.getAttribute('data-st-dock-parked') === '1' || el.getAttribute('data-st-dock-reparented') === '1';
   }
+
+  // ==================== v2.0 双模智能适配引擎（原生直移 + 样式代理锁 + 拖拽免疫） ====================
+
+  const LOCKED_STYLE_PROPS = [
+    'position', 'top', 'left', 'right', 'bottom',
+    'z-index', 'zIndex', 'transform',
+    'margin', 'margin-top', 'marginTop', 'margin-left', 'marginLeft', 'margin-right', 'marginRight', 'margin-bottom', 'marginBottom',
+  ];
+  const LOCKED_STYLE_SET = new Set(LOCKED_STYLE_PROPS.map((p) => p.toLowerCase()));
+  const styleProxyBypass = new WeakSet();
+  const styleProxyCleanupMap = new WeakMap();
+  const dragNeutralizerMap = new WeakMap();
+  const nativeReparentMetaMap = new WeakMap();
+  let uiAbortController = null;
+
+  function withStyleProxyBypass(el, fn) {
+    styleProxyBypass.add(el);
+    try {
+      return fn();
+    } finally {
+      styleProxyBypass.delete(el);
+    }
+  }
+
+  function installStyleProxyLock(el) {
+    if (!el || !el.style || styleProxyCleanupMap.has(el)) return;
+    const st = el.style;
+    const origSetProp = typeof st.setProperty === 'function' ? st.setProperty.bind(st) : null;
+    const origRemProp = typeof st.removeProperty === 'function' ? st.removeProperty.bind(st) : null;
+    const definedKeys = [];
+
+    try {
+      if (origSetProp) {
+        st.setProperty = function (prop, val, prio) {
+          if (!styleProxyBypass.has(el) && LOCKED_STYLE_SET.has(String(prop || '').toLowerCase())) {
+            return;
+          }
+          return origSetProp(prop, val, prio);
+        };
+      }
+      if (origRemProp) {
+        st.removeProperty = function (prop) {
+          if (!styleProxyBypass.has(el) && LOCKED_STYLE_SET.has(String(prop || '').toLowerCase())) {
+            return '';
+          }
+          return origRemProp(prop);
+        };
+      }
+
+      const camelProps = ['position', 'top', 'left', 'right', 'bottom', 'zIndex', 'transform', 'margin'];
+      for (const prop of camelProps) {
+        const cssProp = prop === 'zIndex' ? 'z-index' : prop;
+        try {
+          Object.defineProperty(st, prop, {
+            configurable: true,
+            enumerable: true,
+            get() {
+              return origSetProp ? st.getPropertyValue(cssProp) : '';
+            },
+            set(v) {
+              if (!styleProxyBypass.has(el)) return;
+              if (origSetProp) origSetProp(cssProp, String(v ?? ''), 'important');
+            },
+          });
+          definedKeys.push(prop);
+        } catch (_) {}
+      }
+    } catch (_) {}
+
+    styleProxyCleanupMap.set(el, () => {
+      try {
+        for (const k of definedKeys) {
+          try { delete st[k]; } catch (_) {}
+        }
+        try { delete st.setProperty; } catch (_) {}
+        try { delete st.removeProperty; } catch (_) {}
+      } catch (_) {}
+    });
+  }
+
+  function removeStyleProxyLock(el) {
+    const cleaner = styleProxyCleanupMap.get(el);
+    if (cleaner) {
+      cleaner();
+      styleProxyCleanupMap.delete(el);
+    }
+  }
+
+  function installDragNeutralizer(el) {
+    if (!el || dragNeutralizerMap.has(el)) return false;
+    let hadDraggable = false;
+    try {
+      const jq = hostWin.$ || window.$;
+      if (typeof jq === 'function') {
+        const $el = jq(el);
+        if ($el && typeof $el.data === 'function' && $el.data('ui-draggable') && typeof $el.draggable === 'function') {
+          $el.draggable('disable');
+          hadDraggable = true;
+        }
+      }
+    } catch (_) {}
+
+    let pointerActive = false;
+    const onDown = () => { pointerActive = true; };
+    const onUp = () => { pointerActive = false; };
+    const onBlockDrag = (e) => {
+      if (e.type === 'dragstart') {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (pointerActive) {
+        e.stopPropagation();
+      }
+    };
+
+    el.addEventListener('pointerdown', onDown, true);
+    el.addEventListener('mousedown', onDown, true);
+    el.addEventListener('touchstart', onDown, { capture: true, passive: true });
+    hostWin.addEventListener('pointerup', onUp, true);
+    hostWin.addEventListener('mouseup', onUp, true);
+    hostWin.addEventListener('touchend', onUp, true);
+    el.addEventListener('dragstart', onBlockDrag, true);
+    el.addEventListener('mousemove', onBlockDrag, true);
+    el.addEventListener('touchmove', onBlockDrag, { capture: true, passive: true });
+    el.addEventListener('pointermove', onBlockDrag, true);
+
+    dragNeutralizerMap.set(el, {
+      hadDraggable,
+      cleanup() {
+        el.removeEventListener('pointerdown', onDown, true);
+        el.removeEventListener('mousedown', onDown, true);
+        el.removeEventListener('touchstart', onDown, true);
+        hostWin.removeEventListener('pointerup', onUp, true);
+        hostWin.removeEventListener('mouseup', onUp, true);
+        hostWin.removeEventListener('touchend', onUp, true);
+        el.removeEventListener('dragstart', onBlockDrag, true);
+        el.removeEventListener('mousemove', onBlockDrag, true);
+        el.removeEventListener('touchmove', onBlockDrag, true);
+        el.removeEventListener('pointermove', onBlockDrag, true);
+        if (hadDraggable) {
+          try {
+            const jq = hostWin.$ || window.$;
+            if (typeof jq === 'function') {
+              const $el = jq(el);
+              if ($el && typeof $el.draggable === 'function') $el.draggable('enable');
+            }
+          } catch (_) {}
+        }
+      },
+    });
+    return hadDraggable;
+  }
+
+  function removeDragNeutralizer(el) {
+    const rec = dragNeutralizerMap.get(el);
+    if (rec) {
+      rec.cleanup();
+      dragNeutralizerMap.delete(el);
+    }
+  }
+
+  function hasFrameworkVdomMarker(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const checkNode = (n) => {
+      if (!n) return false;
+      if (n.hasAttribute && (n.hasAttribute('data-v-app') || n.hasAttribute('data-reactroot'))) return true;
+      try {
+        for (const k of Object.keys(n)) {
+          if (/^(__reactFiber|__reactProps|__reactContainer|__vueParentComponent|__vue__|__vnode|_vtc|__svelte|__ngContext__)/.test(k)) {
+            return true;
+          }
+        }
+      } catch (_) {}
+      return false;
+    };
+    if (checkNode(el)) return true;
+    const p = el.parentElement;
+    if (p && p !== doc.body && p !== doc.documentElement) {
+      if (p.id === 'app' || p.id === 'root' || checkNode(p)) return true;
+    }
+    return false;
+  }
+
+  function hasEmbeddedPopupOrPanel(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.children && el.children.length > 8) return true;
+    if (hasLargeVisibleChild(el, 0)) return true;
+    try {
+      if (el.querySelector && el.querySelector('[role="dialog"], [aria-modal="true"], [class*="panel" i], [class*="modal" i], [class*="drawer" i], [class*="popup" i]')) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function shouldUseNativeReparent(el, sig, hostId = '', isIsland = false, autoPreset = null) {
+    const userMode = state.itemModes && state.itemModes[sig];
+    if (userMode === 'mirror') return false;
+
+    const custom = state.customIcons && state.customIcons[sig];
+    const hasCustomOverlayIcon =
+      (custom && (custom.type === 'image' || custom.type === 'preset')) ||
+      (isIsland && autoPreset && PRESET_ICONS[autoPreset] && (!custom || custom.type !== 'native'));
+    if (hasCustomOverlayIcon) return false;
+
+    // Shadow DOM 节点不可跨根直移（会丢失 Shadow 内部样式表）
+    if (hostId || (el.getRootNode && el.getRootNode() !== doc)) return false;
+
+    if (userMode === 'reparent') return true;
+
+    // 自动模式安全护栏：
+    // 1. React / Vue / Svelte / Angular 等 VDOM 托管节点不直移，防止框架 removeChild 报错
+    if (hasFrameworkVdomMarker(el)) return false;
+    // 2. Canvas / Video 像素级桌宠（如 st-chatu8）保持镜像代理
+    if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO') return false;
+    if (el.querySelector && el.querySelector('video, canvas')) return false;
+    // 3. 球与面板合一的复合容器不直移，防止弹出面板被 46px 图标格裁切
+    if (hasEmbeddedPopupOrPanel(el)) return false;
+    // 4. 位于带 ID 父容器（如 #living-japan-floating-control / #sheld / #movingDivs）内的子节点不直移，防止祖先作用域 CSS 失效
+    const p = el.parentElement;
+    if (p && p !== doc.body && p !== doc.documentElement) {
+      if (p.id || (p.className && typeof p.className === 'string' && p.className.trim())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function mountNativeReparent(item) {
+    const { el, stageEl, sig } = item;
+    if (!el || !stageEl || !el.isConnected) return false;
+
+    // 若之前处于镜像停泊态，先解除 clip-path 隐藏
+    if (isElParked(el)) unparkEl(el);
+    const sObs = elementStyleObservers.get(el);
+    if (sObs) {
+      try { sObs.disconnect(); } catch (_) {}
+      elementStyleObservers.delete(el);
+    }
+
+    let origW = 44;
+    let origH = 44;
+    try {
+      const rect = el.getBoundingClientRect();
+      origW = Math.max(20, Math.min(160, rect.width || 44));
+      origH = Math.max(20, Math.min(160, rect.height || 44));
+    } catch (_) {}
+
+    const record = {
+      originalParent: el.parentNode,
+      originalNextSibling: el.nextSibling,
+      originalCssText: el.style ? el.style.cssText : '',
+      origW,
+      origH,
+    };
+    item.reparentRecord = record;
+    nativeReparentMetaMap.set(el, record);
+
+    const maxBox = 44;
+    const scale = Math.min(maxBox / origW, maxBox / origH, 1);
+
+    const custom = state.customIcons[sig];
+    stageEl.dataset.shape = custom?.shape || 'rounded';
+    stageEl.classList.add('is-native-reparent');
+    stageEl.innerHTML = '';
+
+    const wrap = doc.createElement('div');
+    wrap.className = 'st-dock-native-wrap';
+    wrap.style.width = `${origW}px`;
+    wrap.style.height = `${origH}px`;
+    wrap.style.setProperty('--native-base-scale', scale.toFixed(3));
+
+    wrap.appendChild(el);
+    stageEl.appendChild(wrap);
+
+    el.setAttribute('data-st-dock-reparented', '1');
+    withStyleProxyBypass(el, () => {
+      try {
+        el.style.setProperty('position', 'relative', 'important');
+        el.style.setProperty('top', 'auto', 'important');
+        el.style.setProperty('left', 'auto', 'important');
+        el.style.setProperty('right', 'auto', 'important');
+        el.style.setProperty('bottom', 'auto', 'important');
+        el.style.setProperty('margin', '0', 'important');
+        el.style.setProperty('z-index', 'auto', 'important');
+        el.style.setProperty('transform', 'none', 'important');
+      } catch (_) {}
+    });
+
+    installStyleProxyLock(el);
+    installDragNeutralizer(el);
+    item.dockMode = 'reparent';
+    item.iconDirty = false;
+    return true;
+  }
+
+  function unmountNativeReparent(item) {
+    const { el, stageEl, reparentRecord } = item;
+    if (!el || !reparentRecord) return;
+
+    removeDragNeutralizer(el);
+    removeStyleProxyLock(el);
+    el.removeAttribute('data-st-dock-reparented');
+
+    try {
+      if (el.style) el.style.cssText = reparentRecord.originalCssText || '';
+    } catch (_) {}
+
+    try {
+      const { originalParent, originalNextSibling } = reparentRecord;
+      if (originalParent && originalParent.isConnected) {
+        if (originalNextSibling && originalNextSibling.parentNode === originalParent) {
+          originalParent.insertBefore(el, originalNextSibling);
+        } else {
+          originalParent.appendChild(el);
+        }
+      } else if (doc.body) {
+        doc.body.appendChild(el);
+      }
+    } catch (_) {
+      try { doc.body.appendChild(el); } catch (__) {}
+    }
+
+    if (stageEl) {
+      stageEl.classList.remove('is-native-reparent');
+    }
+    nativeReparentMetaMap.delete(el);
+    item.reparentRecord = null;
+  }
+
+  function switchItemDockMode(item, targetMode) {
+    if (!item || !item.el || !item.el.isConnected) return;
+    state.itemModes[item.sig] = targetMode;
+    saveState();
+
+    const wantReparent = shouldUseNativeReparent(item.el, item.sig, item.hostId, item.isIsland, item.autoPreset);
+    if (wantReparent && item.dockMode !== 'reparent') {
+      mountNativeReparent(item);
+    } else if (!wantReparent && item.dockMode === 'reparent') {
+      unmountNativeReparent(item);
+      item.dockMode = 'mirror';
+      parkEl(item.el);
+      renderItemIcon(item);
+    }
+  }
+
+  // ==================== v2.0 四维指纹记忆与精准恢复引擎 ====================
+
+  function cssEscapeSimple(str) {
+    return String(str || '').replace(/([!"#$%&'()*+,./:;<=>?@[\]^`{|}~])/g, '\\$1');
+  }
+
+  function buildBallFingerprint(el, sig, hostId = '', sourceType = 'extension') {
+    if (!el || el.nodeType !== 1) return null;
+    const scriptId = el.getAttribute('script_id') || el.closest?.('[script_id]')?.getAttribute?.('script_id') || '';
+    const elementId = el.id || '';
+    const classes = Array.from(el.classList || [])
+      .filter((c) => c && !c.startsWith('st-dock-') && !/^(active|open|hover|focus|show|hide|visible|hidden|dragging|is-)/i.test(c))
+      .slice(0, 3);
+    const classSelector = classes.length > 0 ? `.${classes.map(cssEscapeSimple).join('.')}` : '';
+    const title = (el.getAttribute('title') || el.getAttribute('aria-label') || (el.textContent || '').trim().slice(0, 24) || '').trim();
+    return {
+      sig,
+      scriptId,
+      elementId,
+      classSelector,
+      title,
+      hostId: hostId || '',
+      sourceType: sourceType || 'extension',
+    };
+  }
+
+  function findElementByFingerprint(fp) {
+    if (!fp) return null;
+    // 1. Shadow DOM 宿主直查
+    if (fp.hostId) {
+      const host = doc.getElementById(fp.hostId);
+      const sr = host && host.shadowRoot;
+      if (!sr) return null;
+      if (fp.elementId) {
+        const byId = sr.getElementById ? sr.getElementById(fp.elementId) : sr.querySelector(`#${cssEscapeSimple(fp.elementId)}`);
+        if (byId && !isHardForbiddenZone(byId)) return byId;
+      }
+      for (const sc of Array.from(sr.children || [])) {
+        if (getElementSignature(sc, fp.hostId) === fp.sig) return sc;
+        for (const gsc of Array.from(sc.children || [])) {
+          if (getElementSignature(gsc, fp.hostId) === fp.sig) return gsc;
+        }
+      }
+      return null;
+    }
+
+    // 2. 精确 ID 直查（O(1)）
+    if (fp.elementId && !EXCLUDED_IDS.has(fp.elementId)) {
+      const byId = doc.getElementById(fp.elementId);
+      if (byId && !isHardForbiddenZone(byId)) return byId;
+    }
+
+    // 3. 酒馆助手 script_id 属性直查
+    if (fp.scriptId) {
+      try {
+        const byScript = doc.querySelector(`[script_id="${cssEscapeSimple(fp.scriptId)}"]`);
+        if (byScript && !isHardForbiddenZone(byScript)) return byScript;
+      } catch (_) {}
+    }
+
+    // 4. 稳定类名选择器 + 签名/标题校验
+    if (fp.classSelector) {
+      try {
+        const list = Array.from(doc.querySelectorAll(fp.classSelector)).filter((n) => !isHardForbiddenZone(n));
+        if (list.length === 1) return list[0];
+        for (const cand of list) {
+          if (getElementSignature(cand) === fp.sig) return cand;
+        }
+        if (fp.title) {
+          for (const cand of list) {
+            const ct = (cand.getAttribute('title') || cand.getAttribute('aria-label') || (cand.textContent || '').trim()).trim();
+            if (ct && ct === fp.title) return cand;
+          }
+        }
+      } catch (_) {}
+    }
+
+    return null;
+  }
+
+  function hasPendingRememberedBalls() {
+    const entries = Object.entries(state.savedBalls || {});
+    if (entries.length === 0) return false;
+    for (const [sig] of entries) {
+      if (!state.ignored.includes(sig) && !dockedItems.has(sig)) return true;
+    }
+    return false;
+  }
+
+  function restoreRememberedBalls() {
+    if (isCleanedUp) return 0;
+    const entries = Object.entries(state.savedBalls || {});
+    if (entries.length === 0) return 0;
+
+    let pending = 0;
+    const beforeCount = dockedItems.size;
+    isBatchDocking = true;
+    try {
+      for (const [sig, fp] of entries) {
+        if (!fp || state.ignored.includes(sig) || dockedItems.has(sig)) continue;
+        const found = findElementByFingerprint(fp);
+        if (found && found.isConnected && !isElParked(found) && found.getAttribute('data-st-dock-reparented') !== '1') {
+          const ok = dockElement(found, false, { hostId: fp.hostId || '', forceSourceType: fp.sourceType || '', fromRestore: true });
+          if (!ok && !dockedItems.has(sig)) pending++;
+        } else {
+          pending++;
+        }
+      }
+    } finally {
+      isBatchDocking = false;
+    }
+    if (dockedItems.size !== beforeCount) {
+      saveState();
+      updatePreHideStyles();
+      updateCounts();
+      if (isOpen) flushDirtyIcons();
+    }
+    return pending;
+  }
+
+  function isElementReparented(el) {
+    return Boolean(el && el.nodeType === 1 && el.getAttribute('data-st-dock-reparented') === '1');
+  }
+
 
   function ensureParkedStyleInRoot(el) {
     const root = el.getRootNode?.();
@@ -846,7 +1410,9 @@
     if (!el || el.nodeType !== 1) return true;
     if (EXCLUDED_TAGS.has(el.tagName)) return true;
     if (el.id && EXCLUDED_IDS.has(el.id)) return true;
-    if (el.getAttribute('data-st-dock-ignore') === 'true') return true;
+    if (el.getAttribute('data-st-dock-ignore') === 'true' || el.hasAttribute('data-st-dock-ignore')) return true;
+    const ownSid = getOwnScriptId();
+    if (ownSid && el.getAttribute('script_id') === ownSid) return true;
     if (el.isContentEditable) return true;
 
     try {
@@ -1260,6 +1826,7 @@
 
   function syncExpandedStates() {
     for (const item of dockedItems.values()) {
+      if (item.dockMode === 'reparent') continue;
       const { el } = item;
       if (!el || !el.isConnected) continue;
       const expanded = isElementExpandedPanel(el);
@@ -1541,6 +2108,24 @@
     const custom = state.customIcons[sig];
     const shape = custom?.shape || 'rounded';
     stageEl.dataset.shape = shape;
+
+    // 若当前处于原生直移模式，且用户未设置自定义图片/预设覆盖，保留真节点不被 innerHTML 清空
+    const wantsCustomOverlay =
+      (custom && (custom.type === 'image' || custom.type === 'preset')) ||
+      (isIsland && autoPreset && PRESET_ICONS[autoPreset] && (!custom || custom.type !== 'native'));
+    if (item.dockMode === 'reparent') {
+      if (wantsCustomOverlay) {
+        unmountNativeReparent(item);
+        item.dockMode = 'mirror';
+        if (el && el.isConnected) parkEl(el);
+      } else {
+        if (el && el.isConnected && !stageEl.contains(el)) {
+          mountNativeReparent(item);
+        }
+        return;
+      }
+    }
+
     stageEl.innerHTML = '';
 
     if (custom && custom.type === 'image' && custom.dataUrl) {
@@ -2490,6 +3075,10 @@
       }
       .st-dock-custom-img { width: calc(var(--dock-icon-size, 46px) - 2px); height: calc(var(--dock-icon-size, 46px) - 2px); object-fit: cover; border-radius: inherit; display: block; }
       .st-dock-mirror-wrap { display: flex; align-items: center; justify-content: center; transform-origin: center center; transform: scale(calc(var(--mirror-base-scale, 1) * var(--dock-icon-scale, 1))); flex-shrink: 0; pointer-events: none; }
+      .st-dock-slot-stage.is-native-reparent { pointer-events: auto !important; }
+      .st-dock-native-wrap { display: flex; align-items: center; justify-content: center; transform-origin: center center; transform: scale(calc(var(--native-base-scale, 1) * var(--dock-icon-scale, 1))); flex-shrink: 0; pointer-events: auto; }
+      .st-dock-slot, .st-dock-orb { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+      .st-dock-footer { padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)); }
       .st-dock-fallback-icon {
         width: calc(var(--dock-icon-size, 46px) * 0.84);
         height: calc(var(--dock-icon-size, 46px) * 0.84);
@@ -3410,6 +3999,15 @@
 
     settingsViewEl.innerHTML = `
       <div class="st-dock-field">
+        <span class="st-dock-field-label">启动收纳策略（防重复抓取与插件冲突）</span>
+        <div class="st-chip-group">
+          <button type="button" class="st-chip-btn${state.rememberOnlyMode !== false ? ' is-active' : ''}" data-remember-mode="true">仅恢复已收纳项（推荐）</button>
+          <button type="button" class="st-chip-btn${state.rememberOnlyMode === false ? ' is-active' : ''}" data-remember-mode="false">自动抓取新悬浮窗</button>
+        </div>
+        <div style="font-size:11px;opacity:0.72;margin-top:4px;line-height:1.4;">推荐开启「仅恢复已收纳项」：刷新酒馆直接秒恢复已记住的悬浮窗；新装插件点右上角「+」拾取或「↻」扫描一次即可永久记住。</div>
+      </div>
+
+      <div class="st-dock-field">
         <span class="st-dock-field-label">贴边悬浮窗本体外型</span>
         <div class="st-chip-group">
           ${ORB_SHAPES.map((s) => `
@@ -3553,6 +4151,17 @@
       </div>
     `;
 
+    settingsViewEl.querySelectorAll('[data-remember-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.rememberOnlyMode = btn.dataset.rememberMode === 'true';
+        saveState();
+        renderAppearancePanel();
+        if (!state.rememberOnlyMode) {
+          scheduleScan(120);
+        }
+      });
+    });
+
     settingsViewEl.querySelectorAll('[data-orb-shape]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.appearance.orbShape = btn.dataset.orbShape;
@@ -3691,6 +4300,15 @@
       </div>
 
       <div class="st-dock-field">
+        <span class="st-dock-field-label">收纳兼容模式（当前：${item.dockMode === 'reparent' ? '原生直移' : '镜像代理'}）</span>
+        <div class="st-chip-group">
+          ${[['auto', '自动识别'], ['reparent', '原生直移'], ['mirror', '镜像代理']].map(([m, txt]) => `
+            <button type="button" class="st-chip-btn${(state.itemModes?.[sig] || 'auto') === m ? ' is-active' : ''}" data-ed-dock-mode="${m}">${txt}</button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="st-dock-field">
         <span class="st-dock-field-label">悬浮窗分类（自动识别，可手动调整）</span>
         <div class="st-chip-group">
           <button type="button" class="st-chip-btn${getItemSourceType(sig, item) === 'script' ? ' is-active' : ''}" data-ed-source="script">脚本悬浮</button>
@@ -3763,6 +4381,13 @@
         }
       });
     }
+
+    itemEditorEl.querySelectorAll('[data-ed-dock-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        switchItemDockMode(item, btn.dataset.edDockMode);
+        renderItemEditor(sig);
+      });
+    });
 
     itemEditorEl.querySelectorAll('[data-ed-source]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4213,34 +4838,58 @@
     slotEl.appendChild(editBtn);
     slotEl.appendChild(releaseBtn);
 
-    const item = { sig, el, slotEl, stageEl, labelEl, isIsland, autoPreset, sourceType, hostId, expandedOpen: false, iconDirty: !isOpen };
-    if (isOpen) {
-      renderItemIcon(item);
-      item.iconDirty = false;
-    }
-
-    el.querySelectorAll('img').forEach((img) => {
-      if (!img.complete) {
-        img.addEventListener('load', () => {
-          if (dockedItems.has(sig)) renderItemIcon(item);
-        }, { once: true });
-      }
-    });
+    const useReparent = shouldUseNativeReparent(el, sig, hostId, isIsland, autoPreset);
+    const item = {
+      sig, el, slotEl, stageEl, labelEl, isIsland, autoPreset, sourceType, hostId,
+      expandedOpen: false,
+      dockMode: useReparent ? 'reparent' : 'mirror',
+      reparentRecord: null,
+      iconDirty: !useReparent && !isOpen,
+    };
 
     el.dataset.stDockSig = sig;
-    parkEl(el);
+    if (useReparent) {
+      mountNativeReparent(item);
+    } else {
+      if (isOpen) {
+        renderItemIcon(item);
+        item.iconDirty = false;
+      }
+      el.querySelectorAll('img').forEach((img) => {
+        if (!img.complete) {
+          img.addEventListener('load', () => {
+            if (dockedItems.has(sig) && item.dockMode === 'mirror') renderItemIcon(item);
+          }, { once: true });
+        }
+      });
+      parkEl(el);
+    }
 
     slotEl.addEventListener('click', (e) => {
       if (isSortMode) return;
       if (e.target.closest('.st-dock-slot-badge-btn')) return;
-      e.stopPropagation();
-      e.preventDefault();
 
       if (!isDockedElementAlive(item.el)) {
         undockElement(sig, false);
         return;
       }
 
+      // 原生直移模式：点击落在真实悬浮球内部时，100% 放行原生 isTrusted 点击，不阻止默认行为，仅延迟收起面板
+      if (item.dockMode === 'reparent') {
+        e.stopPropagation();
+        const hitNative = e.target === item.el || (item.el.contains && item.el.contains(e.target));
+        if (!hitNative) {
+          e.preventDefault();
+          try { resolveClickTarget(item.el).click(); } catch (_) {}
+        }
+        if (state.autoCollapse) {
+          hostWin.setTimeout(() => { if (!isCleanedUp) setPanelOpen(false); }, 0);
+        }
+        return;
+      }
+
+      e.stopPropagation();
+      e.preventDefault();
       if (typeof e.stopImmediatePropagation === 'function') {
         e.stopImmediatePropagation();
       }
@@ -4252,10 +4901,16 @@
 
     dockedItems.set(sig, item);
 
+    // 记录四维指纹，确保「收纳一次永久记住」
+    const fp = buildBallFingerprint(el, sig, hostId, sourceType);
+    if (fp) {
+      state.savedBalls[sig] = fp;
+    }
+
     if (!state.order.includes(sig)) {
       state.order.push(sig);
-      if (!isBatchDocking) saveState();
     }
+    if (!isBatchDocking) saveState();
 
     insertSlotByOrder(slotEl, sig);
     if (!isBatchDocking) updateCounts();
@@ -4271,8 +4926,11 @@
       const sObs = elementStyleObservers.get(el);
       if (sObs) { try { sObs.disconnect(); } catch (_) {} elementStyleObservers.delete(el); }
     }
+    if (item.dockMode === 'reparent' && item.reparentRecord) {
+      unmountNativeReparent(item);
+    }
     if (el && el.isConnected) {
-      unparkEl(el);
+      if (isElParked(el)) unparkEl(el);
       delete el.dataset.stDockSig;
     }
 
@@ -4286,6 +4944,7 @@
       }
       state.manualSelectors = state.manualSelectors.filter((s) => s !== sig);
       state.order = state.order.filter((s) => s !== sig);
+      if (state.savedBalls && state.savedBalls[sig]) delete state.savedBalls[sig];
       saveState();
       updatePreHideStyles();
     }
@@ -4929,7 +5588,10 @@
       if (!btn) return;
       const action = btn.dataset.action;
       if (action === 'scan') {
+        restoreRememberedBalls();
         scanFloatingElements();
+        state.hasCompletedFirstScan = true;
+        saveState();
         refreshAllIcons();
       } else if (action === 'pick') {
         setPickMode(true);
@@ -4969,10 +5631,12 @@
       }
     }, { passive: false });
 
-    doc.addEventListener('pointerdown', onOutsidePointerDown);
-    doc.addEventListener('keydown', onKeyDown);
-    hostWin.addEventListener('resize', positionOrb);
-    hostWin.visualViewport?.addEventListener('resize', positionOrb);
+    const sigOpt = uiAbortController ? { signal: uiAbortController.signal } : undefined;
+    doc.addEventListener('pointerdown', onOutsidePointerDown, sigOpt);
+    doc.addEventListener('keydown', onKeyDown, sigOpt);
+    hostWin.addEventListener('resize', positionOrb, sigOpt);
+    hostWin.visualViewport?.addEventListener('resize', positionOrb, sigOpt);
+    hostWin.visualViewport?.addEventListener('scroll', positionOrb, sigOpt);
   }
 
   function onKeyDown(e) {
@@ -5015,7 +5679,12 @@
     if (scanTimer) hostWin.clearTimeout(scanTimer);
     if (pickHintTimer) hostWin.clearTimeout(pickHintTimer);
     if (updateCheckTimer) hostWin.clearTimeout(updateCheckTimer);
+    if (scriptVarSyncTimer) hostWin.clearTimeout(scriptVarSyncTimer);
     if (heartbeatTimer) hostWin.clearInterval(heartbeatTimer);
+    if (uiAbortController) {
+      try { uiAbortController.abort(); } catch (_) {}
+      uiAbortController = null;
+    }
 
     isPickMode = false;
     pickSuppressUntil = 0;
@@ -5033,6 +5702,7 @@
     doc.removeEventListener('keydown', onKeyDown);
     hostWin.removeEventListener('resize', positionOrb);
     hostWin.visualViewport?.removeEventListener('resize', positionOrb);
+    hostWin.visualViewport?.removeEventListener('scroll', positionOrb);
     window.removeEventListener('pagehide', cleanup);
     window.removeEventListener('unload', cleanup);
     window.removeEventListener('beforeunload', cleanup);
@@ -5079,59 +5749,84 @@
   }
 
   function init() {
-    saveState();
+    try {
+      uiAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+    } catch (_) {
+      uiAbortController = null;
+    }
+    hydrateStateFromScriptVars();
+    saveState(false);
     updatePreHideStyles();
     clearStaleParkedMarkers();
     injectStyles();
     buildUI();
 
     const bootTime = Date.now();
-    // 0ms 立即首扫，防止开屏时已挂载的悬浮球闪现
-    scanFloatingElements();
-    scheduleScan(250);
-    [800, 2200, 5000, 10000].forEach((ms) => {
+    const shouldAutoDiscover = () => state.rememberOnlyMode === false || !state.hasCompletedFirstScan;
+
+    // 0ms 优先精准恢复「已记住的指纹」（O(N) 直查，不触发整页盲扫）
+    restoreRememberedBalls();
+
+    if (shouldAutoDiscover()) {
+      scanFloatingElements();
+      if (dockedItems.size > 0) {
+        state.hasCompletedFirstScan = true;
+        saveState();
+      }
+      scheduleScan(250);
+    }
+
+    [400, 1200, 2800, 6000].forEach((ms) => {
       hostWin.setTimeout(() => {
-        if (!isCleanedUp) {
-          scanFloatingElements();
-          if (isOpen) flushDirtyIcons();
+        if (isCleanedUp) return;
+        if (hasPendingRememberedBalls()) {
+          restoreRememberedBalls();
         }
+        if (shouldAutoDiscover()) {
+          scanFloatingElements();
+          if (ms >= 6000 || dockedItems.size > 0) {
+            state.hasCompletedFirstScan = true;
+            saveState();
+          }
+        }
+        if (isOpen) flushDirtyIcons();
       }, ms);
     });
 
     const onWinLoad = () => {
-      if (!isCleanedUp) {
-        scanFloatingElements();
-        if (isOpen) flushDirtyIcons();
-      }
+      if (isCleanedUp) return;
+      if (hasPendingRememberedBalls()) restoreRememberedBalls();
+      if (shouldAutoDiscover()) scanFloatingElements();
+      if (isOpen) flushDirtyIcons();
     };
     hostWin.addEventListener('load', onWinLoad, { once: true });
 
-    // 监听 SillyTavern 原生 eventSource（新导入/启用扩展或配置变更时即时补收并刷新原名）
+    const onTavernLifecycleEvent = () => {
+      if (isCleanedUp) return;
+      cachedScriptMeta = null;
+      if (hasPendingRememberedBalls()) restoreRememberedBalls();
+      if (shouldAutoDiscover()) scheduleScan(120);
+    };
+
+    // 监听 SillyTavern 原生 eventSource（新导入/启用扩展或配置变更时即时恢复）
     try {
       const stCtx = hostWin.SillyTavern?.getContext?.();
       const es = stCtx?.eventSource;
       const et = stCtx?.eventTypes || stCtx?.event_types || {};
       if (es && typeof es.on === 'function') {
-        const onStEvent = () => {
-          if (isCleanedUp) return;
-          cachedScriptMeta = null;
-          scheduleScan(120);
-        };
-        [et.APP_READY || 'app_ready', et.CHAT_CHANGED || 'chat_id_changed', et.SETTINGS_UPDATED || 'settings_updated'].forEach((ev) => {
-          try { es.on(ev, onStEvent); } catch (_) {}
+        [et.EXTENSIONS_FIRST_LOAD || 'extensions_first_load', et.APP_READY || 'app_ready', et.CHAT_CHANGED || 'chat_id_changed', et.SETTINGS_UPDATED || 'settings_updated'].forEach((ev) => {
+          try { es.on(ev, onTavernLifecycleEvent); } catch (_) {}
         });
       }
     } catch (_) {}
 
-    // 监听酒馆启动/切换聊天事件，确保晚于收纳盒加载的扩展和脚本都能自动补收
+    // 监听酒馆助手事件（含 EXTENSIONS_FIRST_LOAD，精准恢复晚加载扩展）
     if (typeof eventOn === 'function') {
-      const stEvents = ['APP_READY', 'CHAT_CHANGED', 'EXTENSION_SETTINGS_LOADED'];
+      const stEvents = ['EXTENSIONS_FIRST_LOAD', 'APP_READY', 'CHAT_CHANGED', 'EXTENSION_SETTINGS_LOADED'];
       for (const evt of stEvents) {
         try {
           const evName = typeof tavern_events !== 'undefined' ? (tavern_events[evt] || evt) : evt;
-          eventOn(evName, () => {
-            if (!isCleanedUp) scheduleScan(200);
-          });
+          eventOn(evName, onTavernLifecycleEvent);
         } catch (_) {}
       }
     }
@@ -5139,7 +5834,8 @@
     const isKnownDockedSig = (sig) => {
       if (!sig) return false;
       if (dockedItems.has(sig)) return true;
-      return !state.ignored.includes(sig) && (state.order.includes(sig) || state.manualSelectors.includes(sig));
+      if (state.ignored.includes(sig)) return false;
+      return Boolean((state.savedBalls && state.savedBalls[sig]) || state.order.includes(sig) || state.manualSelectors.includes(sig));
     };
 
     // 在浏览器渲染前 0ms 即时拦截已知悬浮球（含上次会话已收纳的芋圆机等），彻底消除开屏闪烁
@@ -5221,7 +5917,11 @@
             for (const added of m.addedNodes) {
               if (!added || added.nodeType !== 1) continue;
               tryImmediateRebind(added);
-              queueIncrementalInspect(added);
+              if (shouldAutoDiscover()) {
+                queueIncrementalInspect(added);
+              } else if (hasPendingRememberedBalls()) {
+                hostWin.requestAnimationFrame(() => { if (!isCleanedUp) restoreRememberedBalls(); });
+              }
             }
           }
         });
@@ -5235,22 +5935,32 @@
 
     const onTopMutation = (mutations) => {
       let needFallbackScan = false;
+      const autoMode = shouldAutoDiscover();
+      const pendingRemembered = hasPendingRememberedBalls();
       for (const m of mutations) {
         if (m.addedNodes && m.addedNodes.length > 0) {
           for (const added of m.addedNodes) {
             if (!added || added.nodeType !== 1 || added.id === ROOT_ID) continue;
             tryImmediateRebind(added);
-            queueIncrementalInspect(added);
-            watchExtensionRoot(added);
+            if (autoMode) {
+              queueIncrementalInspect(added);
+              watchExtensionRoot(added);
+            } else if (pendingRemembered) {
+              watchExtensionRoot(added);
+            }
           }
-          needFallbackScan = true;
+          if (autoMode || pendingRemembered) needFallbackScan = true;
         }
-        if (m.removedNodes && m.removedNodes.length > 0) {
-          needFallbackScan = true;
+        if (m.removedNodes && m.removedNodes.length > 0 && dockedItems.size > 0) {
+          pruneDeadItems();
         }
       }
       if (needFallbackScan) {
-        scheduleScan(Date.now() - bootTime < 15000 ? 120 : 380);
+        if (autoMode) {
+          scheduleScan(Date.now() - bootTime < 15000 ? 120 : 380);
+        } else if (pendingRemembered) {
+          hostWin.requestAnimationFrame(() => { if (!isCleanedUp) restoreRememberedBalls(); });
+        }
       }
     };
 
@@ -5273,7 +5983,11 @@
                 if (!added || added.nodeType !== 1) continue;
                 if (added.id === 'chat' || added.id === 'form_sheld' || added.id === 'send_form') continue;
                 tryImmediateRebind(added);
-                queueIncrementalInspect(added);
+                if (shouldAutoDiscover()) {
+                  queueIncrementalInspect(added);
+                } else if (hasPendingRememberedBalls()) {
+                  hostWin.requestAnimationFrame(() => { if (!isCleanedUp) restoreRememberedBalls(); });
+                }
               }
             }
           });
@@ -5283,9 +5997,11 @@
       }
     }
 
-    // 对启动时已存在的非聊天区扩展根容器也挂上异步渲染监听，捕获慢加载扩展后续才插入的悬浮球
-    for (const existingChild of Array.from(doc.body.children || [])) {
-      watchExtensionRoot(existingChild);
+    // 仅在自动抓取模式或仍有未恢复的已记住指纹时，才对已有扩展根容器挂短生命周期监听
+    if (shouldAutoDiscover() || hasPendingRememberedBalls()) {
+      for (const existingChild of Array.from(doc.body.children || [])) {
+        watchExtensionRoot(existingChild);
+      }
     }
 
     const hadConnectedFrame = Boolean(myFrame && myFrame.isConnected && myFrame.parentNode);
@@ -5312,10 +6028,15 @@
       if (releasedElements.size > 0) {
         reconcileReleasedElements();
       }
-      // 定期低开销补扫（前 60 秒每 2.4s 一次，之后每 6s 一次；无新增时零重绘，彻底解决重开酒馆后晚加载脚本/扩展漏收）
-      const scanEvery = hbTick <= 50 ? 2 : 5;
-      if (hbTick % scanEvery === 0) {
-        scanFloatingElements();
+      // 仅恢复模式：前 30 轮 (~36s) 对尚未加载完的已记住指纹做精准补恢，不执行盲目全页重抓
+      if (hasPendingRememberedBalls() && hbTick <= 30) {
+        restoreRememberedBalls();
+      }
+      if (shouldAutoDiscover()) {
+        const scanEvery = hbTick <= 50 ? 2 : 5;
+        if (hbTick % scanEvery === 0) {
+          scanFloatingElements();
+        }
       }
     }, 1200);
 
