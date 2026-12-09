@@ -1,7 +1,16 @@
 {
-  "version": "2.0.1",
+  "version": "2.0.2",
   "scriptUrl": "st_floating_dock.js",
   "changelog": [
+    {
+      "version": "2.0.2",
+      "date": "2026-12-09",
+      "items": [
+        "【全机型与旧版移动端内核兼容】为面板高度补齐 100vh 降级回退（修复 iOS ≤15.3 / Android 旧 WebView 面板撑爆）；移除不兼容旧内核的 addEventListener({ signal }) 传参；用内置毛玻璃输入弹窗替代原生 prompt()，彻底解决 iOS PWA 与套壳 WebView 无法新建/重命名文件夹的问题。",
+        "【触控拖拽与点击去重优化】统一悬浮球拖拽与定位使用 visualViewport 坐标系，解决软键盘与地址栏伸缩导致的飞屏错位；pointercancel 时保留已拖拽位置；优化移动端镜像点击派发，防止 TouchEvent 与 MouseEvent 叠加触发双击，并禁用已隐藏原悬浮球的幽灵误触（pointer-events: none）。",
+        "【跨插件与多版本酒馆兼容增强】扩展 VDOM 框架识别（新增 Alpine / Lit / Preact / Solid / Web Components 自动切入镜像防破坏）；新增动态 ID / 哈希类名插件的标题兜底指纹恢复；将 z-index 降至合理区间（99950~99965）避免压制第三方插件弹窗；页面切后台时自动暂停心跳轮询降低手机耗电。"
+      ]
+    },
     {
       "version": "2.0.1",
       "date": "2026-12-09",
@@ -99,5 +108,5 @@
     }
   ],
   "updatedAt": "2026-12-09",
-  "sha256": "56d0713576daf9103556953b1175fc363cc6f5b82324de568a0832b370d4e0f4"
+  "sha256": "2f22361558df13560d48a2e0a106142659e8eadd8b7b035afe459c9925926c7a"
 }
