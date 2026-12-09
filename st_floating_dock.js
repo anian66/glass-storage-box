@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.2.2 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.2.3 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,18 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.2.2';
+  const SCRIPT_VERSION = '2.2.3';
   const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.2.3',
+      date: '2026-12-10',
+      items: [
+        '【精简体检标题与修复标签换行】移除「（大白话说明）」「宝宝也能看懂的」等冗余标注，并修复右侧状态徽章（如「需处理」）自动换行错位问题。',
+        '【优化测试点击判定】实时点击测试同时识别窗口打开与收起变化，避免测试已展开的插件窗口时误报无响应。',
+      ],
+    },
     {
       version: '2.2.2',
       date: '2026-12-10',
@@ -4051,7 +4059,7 @@
         gap: 6px;
         font-weight: 600;
       }
-      .st-diag-code-badge {
+      .st-diag-code-badge { white-space: nowrap; flex-shrink: 0;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         font-size: 10px;
         padding: 1px 6px;
@@ -5580,12 +5588,16 @@
     setManagedTimeout(() => {
       const afterOverlays = snapshotVisibleOverlays();
       let newOverlayCount = 0;
+      let closedOverlayCount = 0;
       for (const n of afterOverlays) {
         if (!beforeOverlays.has(n)) newOverlayCount++;
       }
+      for (const n of beforeOverlays) {
+        if (!afterOverlays.has(n)) closedOverlayCount++;
+      }
       const afterExpanded = item.el && item.el.isConnected ? isElementExpandedPanel(item.el) : false;
       const newErrs = diagRuntimeErrors.length - errBefore;
-      const responded = newOverlayCount > 0 || afterExpanded !== beforeExpanded;
+      const responded = newOverlayCount > 0 || closedOverlayCount > 0 || afterExpanded !== beforeExpanded;
       item.lastTriggerTrace = {
         ...(item.lastTriggerTrace || {}),
         time: new Date().toISOString(),
@@ -5610,7 +5622,7 @@
       `- 体检时间：${r.scannedAt}`,
       `- 当前设备：${devLabel}（屏幕 ${r.env.viewport}，${r.env.isTouch ? '触屏' : '键鼠'}）｜盒里收了 ${r.env.dockedCount} 个图标（共记住 ${r.env.rememberedCount} 个）`,
       '',
-      `#### 一、宝宝也能看懂的体检结论（共 ${r.issues.length} 条）`,
+      `#### 一、体检结论（共 ${r.issues.length} 条）`,
     ];
     if (r.issues.length === 0) {
       lines.push('- 太棒啦！盒里所有小图标都很健康，没有发现冲突。如果还有哪个点不开，点一下它的「测试点击」或换一种模式试试就行。');
@@ -5713,7 +5725,7 @@
         </div>
 
         <div class="st-dock-field">
-          <span class="st-dock-field-label">体检结果（大白话说明）</span>
+          <span class="st-dock-field-label">体检结果</span>
           <div class="st-diag-issue-list">
             ${res.issues.length === 0 ? `
               <div class="st-diag-card is-info">
