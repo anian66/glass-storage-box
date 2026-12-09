@@ -1,7 +1,16 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "scriptUrl": "st_floating_dock.js",
   "changelog": [
+    {
+      "version": "2.0.1",
+      "date": "2026-12-09",
+      "items": [
+        "【安全加固：热更新完整性与白名单】默认关闭启动静默自动执行热补丁（改为检查提示 + 手动确认）；强制 HTTPS 与 GitHub / jsDelivr 域名白名单，禁止 manifest.scriptUrl 跨源指向任意站点，并新增 SHA-256 哈希完整性校验。",
+        "【安全加固：XSS / SVG / 选择器与反序列化防护】完善属性转义、为动态图片与封面链接增加安全协议白名单、克隆第三方 SVG 时自动剥离 script/foreignObject 与事件属性；配置加载改为显式字段白名单并防护原型污染，CSS 选择器优先使用原生 CSS.escape()。",
+        "【稳定性优化】补全 SillyTavern eventSource / eventOn / jQuery 事件监听与启动/延迟定时器的热卸载清理逻辑，消除热重载残留；捕获 localStorage 配额溢出并给出明确提示，兼容 manifest.sha256 检测同版本补丁。"
+      ]
+    },
     {
       "version": "2.0.0",
       "date": "2026-12-08",
@@ -89,5 +98,6 @@
       ]
     }
   ],
-  "updatedAt": "2026-12-08"
+  "updatedAt": "2026-12-09",
+  "sha256": "56d0713576daf9103556953b1175fc363cc6f5b82324de568a0832b370d4e0f4"
 }
