@@ -1,0 +1,47 @@
+name: Auto Update Manifest SHA-256
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'st_floating_dock.js'
+
+permissions:
+  contents: write
+
+jobs:
+  update-sha256:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Recalculate SHA-256 and update manifest.json
+        run: |
+          python3 - << 'EOF'
+          import hashlib, json
+          from pathlib import Path
+
+          js_bytes = Path('st_floating_dock.js').read_bytes()
+          sha = hashlib.sha256(js_bytes).hexdigest()
+
+          m_path = Path('manifest.json')
+          manifest = json.loads(m_path.read_text(encoding='utf-8'))
+          if manifest.get('sha256') != sha:
+            manifest['sha256'] = sha
+            m_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            print('Updated manifest.json sha256 to:', sha)
+          else:
+            print('manifest.json sha256 is already up to date:', sha)
+          EOF
+
+      - name: Commit updated manifest.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet manifest.json; then
+            git add manifest.json
+            git commit -m "chore: sync manifest.json sha256 [skip ci]"
+            git push
+          fi
