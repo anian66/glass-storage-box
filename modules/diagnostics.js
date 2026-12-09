@@ -748,7 +748,7 @@ export function renderDiagnosticsPanelContent() {
               <div><strong>怎么回事：</strong>${escapeHtml(it.reason)}</div>
               <div class="st-diag-card-sol"><strong>怎么办：</strong>${escapeHtml(it.solution)}</div>
               ${it.snippet ? `<pre class="st-diag-snippet">${escapeHtml(it.snippet)}</pre>` : ''}
-              ${it.fixAction ? `<div><button type="button" class="st-chip-btn is-active" data-diag-fix-idx="${idx}">一键修复此项</button></div>` : ''}
+              ${it.fixAction ? `<div><button type="button" class="st-chip-btn is-active" data-diag-fix-idx="${idx}">${it.fixAction === 'release-item' ? '移出恢复此项' : '一键修复此项'}</button></div>` : ''}
             </div>
           `).join('')}
         </div>

@@ -127,10 +127,19 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '2.3.2';
+export const SCRIPT_VERSION = '2.3.3';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '2.3.3',
+    date: '2026-12-10',
+    items: [
+      '【诊断面板不透底】诊断页背景根据外观设置的主题、色调与透明度强度合成为不透明底色，避免打开第三方悬浮窗时透出底层页面。',
+      '【诊断层级让位】诊断页打开时降低收纳盒根层级，避免诊断面板压住第三方悬浮球弹出的窗口；退出诊断页自动恢复原层级。',
+      '【明确移出恢复动作】Shadow DOM 等无法安全直移的镜像节点，诊断按钮明确显示「移出恢复此项」，避免误以为可以通过模拟点击修复。',
+    ],
+  },
   {
     version: '2.3.2',
     date: '2026-12-10',

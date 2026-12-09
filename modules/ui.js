@@ -83,6 +83,13 @@ export function applyAppearanceVars() {
   const radius = Math.max(10, Math.min(32, Number(ap.radius) || 22));
   const cols = [3, 4, 5].includes(Number(ap.columns)) ? Number(ap.columns) : 3;
   const acc = hexToRgb(ap.accentHex || '#8b5e3c');
+  // 诊断页关闭实时 backdrop-filter 以保护手机 GPU；将色调和透明度强度合成为不透底实色。
+  const surface = mode === 'dark' ? { r: 28, g: 30, b: 38 } : { r: 255, g: 255, b: 255 };
+  const diagRgb = {
+    r: Math.round(r * opacity + surface.r * (1 - opacity)),
+    g: Math.round(g * opacity + surface.g * (1 - opacity)),
+    b: Math.round(b * opacity + surface.b * (1 - opacity)),
+  };
   const orbShape = ORB_SHAPES.some((s) => s.id === ap.orbShape) ? ap.orbShape : 'squircle';
   const orbScale = Math.max(0.75, Math.min(1.45, Number(ap.orbScale) || 1));
   const orbOpacity = Math.max(0.25, Math.min(1, Number(ap.orbOpacity) || 0.86));
@@ -96,6 +103,7 @@ export function applyAppearanceVars() {
   dom.rootEl.setAttribute('data-icon-frost', hasIconFrost ? 'on' : 'off');
   dom.rootEl.style.setProperty('--dock-bg', `rgba(${r}, ${g}, ${b}, ${opacity.toFixed(2)})`);
   dom.rootEl.style.setProperty('--dock-bg-strong', `rgba(${r}, ${g}, ${b}, ${strongOpacity.toFixed(2)})`);
+  dom.rootEl.style.setProperty('--dock-diag-bg', `rgb(${diagRgb.r}, ${diagRgb.g}, ${diagRgb.b})`);
   dom.rootEl.style.setProperty('--dock-blur', `${blur}px`);
   dom.rootEl.style.setProperty('--dock-radius', `${radius}px`);
   dom.rootEl.style.setProperty('--dock-cols', String(cols));
@@ -202,6 +210,9 @@ export function injectStyles() {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
       -webkit-tap-highlight-color: transparent;
     }
+
+    /* 诊断页降低自身层级，给第三方悬浮窗和弹层让位；退出后恢复。 */
+    #${ROOT_ID}[data-diag-open="true"] { z-index: 900 !important; }
 
     #${ROOT_ID}[data-theme="dark"] {
       --dock-tile-bg: rgba(255, 255, 255, 0.09);
@@ -428,7 +439,12 @@ export function injectStyles() {
     .st-dock-panel.is-diag-mode {
       backdrop-filter: none !important;
       -webkit-backdrop-filter: none !important;
-      background: var(--dock-bg-strong);
+      /* 不透出底层页面；跟随外观设置的主题、色调、透明度强度。 */
+      background: var(--dock-diag-bg, var(--dock-bg-strong));
+      border-radius: var(--dock-radius);
+      border-color: var(--dock-border);
+      box-shadow: var(--dock-shadow);
+      color: var(--dock-text);
     }
 
     .st-dock-header {
@@ -1881,6 +1897,10 @@ export function switchSubView(viewName) {
   if (dom.updatesViewEl) dom.updatesViewEl.classList.toggle('is-visible', viewName === 'updates');
   if (dom.diagViewEl) dom.diagViewEl.classList.toggle('is-visible', viewName === 'diagnostics');
   if (dom.panelEl) dom.panelEl.classList.toggle('is-diag-mode', runtime.isDiagOpen);
+  if (dom.rootEl) {
+    if (runtime.isDiagOpen) dom.rootEl.setAttribute('data-diag-open', 'true');
+    else dom.rootEl.removeAttribute('data-diag-open');
+  }
   updateReleasedBar();
 
   if (viewName === 'appearance') {
