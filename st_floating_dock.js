@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.1 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.0.2 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,19 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.1';
+  const SCRIPT_VERSION = '2.0.2';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.2',
+      date: '2026-12-09',
+      items: [
+        '【全机型与旧版移动端内核兼容】为面板高度补齐 100vh 降级回退（修复 iOS ≤15.3 / Android 旧 WebView 面板撑爆）；移除不兼容旧内核的 addEventListener({ signal }) 传参；用内置毛玻璃输入弹窗替代原生 prompt()，彻底解决 iOS PWA 与套壳 WebView 无法新建/重命名文件夹的问题。',
+        '【触控拖拽与点击去重优化】统一悬浮球拖拽与定位使用 visualViewport 坐标系，解决软键盘与地址栏伸缩导致的飞屏错位；pointercancel 时保留已拖拽位置；优化移动端镜像点击派发，防止 TouchEvent 与 MouseEvent 叠加触发双击，并禁用已隐藏原悬浮球的幽灵误触（pointer-events: none）。',
+        '【跨插件与多版本酒馆兼容增强】扩展 VDOM 框架识别（新增 Alpine / Lit / Preact / Solid / Web Components 自动切入镜像防破坏）；新增动态 ID / 哈希类名插件的标题兜底指纹恢复；将 z-index 降至合理区间（99950~99965）避免压制第三方插件弹窗；页面切后台时自动暂停心跳轮询降低手机耗电。',
+      ],
+    },
     {
       version: '2.0.1',
       date: '2026-12-09',
@@ -1081,15 +1090,18 @@
         clipPrio: el.style?.getPropertyPriority?.('clip-path') || '',
         wkClip: el.style?.getPropertyValue?.('-webkit-clip-path') || '',
         wkClipPrio: el.style?.getPropertyPriority?.('-webkit-clip-path') || '',
+        pe: el.style?.getPropertyValue?.('pointer-events') || '',
+        pePrio: el.style?.getPropertyPriority?.('pointer-events') || '',
       });
     }
     el.removeAttribute('data-st-dock-open');
     el.classList.add('st-dock-parked');
     el.setAttribute('data-st-dock-parked', '1');
     try {
-      // 内联 !important 优先级高于一切样式表规则（含双 ID 的 `all: initial !important`），且不触碰 opacity/visibility/display/pointer-events
+      // 内联 !important 优先级高于一切样式表规则（含 all: initial !important），同时禁用已隐藏原位的幽灵触控误触（不影响程序派发 dispatchEvent）
       el.style.setProperty('clip-path', 'inset(100%)', 'important');
       el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+      el.style.setProperty('pointer-events', 'none', 'important');
     } catch (_) {}
   }
 
@@ -1110,6 +1122,11 @@
         el.style.setProperty('-webkit-clip-path', prev.wkClip, prev.wkClipPrio);
       } else {
         el.style.removeProperty('-webkit-clip-path');
+      }
+      if (prev && prev.pe) {
+        el.style.setProperty('pointer-events', prev.pe, prev.pePrio);
+      } else {
+        el.style.removeProperty('pointer-events');
       }
     } catch (_) {}
   }
@@ -1284,10 +1301,11 @@
     if (!el || el.nodeType !== 1) return false;
     const checkNode = (n) => {
       if (!n) return false;
-      if (n.hasAttribute && (n.hasAttribute('data-v-app') || n.hasAttribute('data-reactroot'))) return true;
+      if (n.tagName && n.tagName.includes('-')) return true;
+      if (n.hasAttribute && (n.hasAttribute('data-v-app') || n.hasAttribute('data-reactroot') || n.hasAttribute('x-data'))) return true;
       try {
         for (const k of Object.keys(n)) {
-          if (/^(__reactFiber|__reactProps|__reactContainer|__vueParentComponent|__vue__|__vnode|_vtc|__svelte|__ngContext__)/.test(k)) {
+          if (/^(__reactFiber|__reactProps|__reactContainer|__vueParentComponent|__vue__|__vnode|_vtc|__svelte|__ngContext__|_x_dataStack|_\$litPart\$|\$\$click|__k$)/.test(k)) {
             return true;
           }
         }
@@ -1541,6 +1559,21 @@
           for (const cand of list) {
             const ct = (cand.getAttribute('title') || cand.getAttribute('aria-label') || (cand.textContent || '').trim()).trim();
             if (ct && ct === fp.title) return cand;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 5. 动态 ID / 哈希类名插件兜底：按稳定 title / aria-label 在常见浮动候选元素中匹配
+    if (fp.title && fp.title.length >= 2) {
+      try {
+        const escapedTitle = cssEscapeSimple(fp.title);
+        const byTitle = doc.querySelectorAll(`[title="${escapedTitle}"], [aria-label="${escapedTitle}"]`);
+        for (const cand of byTitle) {
+          if (!cand || isHardForbiddenZone(cand) || isElParked(cand)) continue;
+          const pos = hostWin.getComputedStyle(cand).position;
+          if (pos === 'fixed' || pos === 'sticky' || (cand.parentElement && hostWin.getComputedStyle(cand.parentElement).position === 'fixed')) {
+            return cand;
           }
         }
       } catch (_) {}
@@ -2471,11 +2504,13 @@
     const pType = isTouchEnv ? 'touch' : 'mouse';
     const baseOpts = { bubbles: true, cancelable: true, composed: true, view: hostWin, clientX: cx, clientY: cy, button: 0, detail: 1 };
 
+    let pointerHandled = false;
     if (typeof hostWin.PointerEvent === 'function') {
       try {
-        target.dispatchEvent(new hostWin.PointerEvent('pointerdown', {
+        const pd = new hostWin.PointerEvent('pointerdown', {
           ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 1,
-        }));
+        });
+        target.dispatchEvent(pd);
       } catch (_) {}
     }
 
@@ -2502,16 +2537,22 @@
 
     if (typeof hostWin.PointerEvent === 'function') {
       try {
-        target.dispatchEvent(new hostWin.PointerEvent('pointerup', {
+        const pu = new hostWin.PointerEvent('pointerup', {
           ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 0,
-        }));
+        });
+        const notPrevented = target.dispatchEvent(pu);
+        if (!notPrevented || pu.defaultPrevented) pointerHandled = true;
       } catch (_) {}
     }
 
+    // 移动端若 touchend 或 pointerup 已被插件消费并阻止默认行为，不再重复补发 click（避免瞬间打开又关闭）
     let clickPrevented = false;
-    if (!touchHandled || hasFrameworkClickProps(target)) {
-      try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); } catch (_) {}
-      try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); } catch (_) {}
+    const shouldFireClick = !touchHandled && !pointerHandled;
+    if (shouldFireClick || (!touchHandled && hasFrameworkClickProps(target))) {
+      if (!isTouchEnv) {
+        try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); } catch (_) {}
+        try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); } catch (_) {}
+      }
       try {
         const clickEv = new hostWin.MouseEvent('click', baseOpts);
         const ok = target.dispatchEvent(clickEv);
@@ -2652,6 +2693,7 @@
       [data-st-dock-parked="1"] {
         clip-path: inset(100%) !important;
         -webkit-clip-path: inset(100%) !important;
+        pointer-events: none !important;
       }
 
       @keyframes stVinylSpin {
@@ -2694,7 +2736,7 @@
         position: fixed;
         inset: 0;
         pointer-events: none;
-        z-index: 2147483000;
+        z-index: 99950;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
         -webkit-tap-highlight-color: transparent;
       }
@@ -2800,7 +2842,7 @@
         overflow: visible;
         padding: 0;
         transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease, border-radius 0.28s ease, width 0.22s ease, height 0.22s ease;
-        z-index: 2147483002;
+        z-index: 99952;
       }
       .st-dock-orb:active { cursor: grabbing; transform: scale(0.94); }
       .st-dock-orb.is-dragging { transition: none !important; opacity: 0.95 !important; }
@@ -2891,6 +2933,7 @@
       .st-dock-panel {
         position: fixed;
         width: min(356px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+        max-height: min(520px, calc(100vh - 76px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
         max-height: min(520px, calc(100dvh - 76px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
         -webkit-user-select: none;
         -webkit-touch-callout: none;
@@ -2908,7 +2951,7 @@
         transform: scale(0.92) translateY(6px);
         transition: opacity 0.24s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
         overflow: hidden;
-        z-index: 2147483001;
+        z-index: 99951;
       }
       .st-dock-panel.is-open { pointer-events: auto; opacity: 1; transform: scale(1) translateY(0); }
 
@@ -3454,7 +3497,7 @@
 
       .st-dock-drag-ghost {
         position: fixed;
-        z-index: 2147483010;
+        z-index: 99965;
         pointer-events: none;
         border-radius: 16px;
         background: var(--dock-bg-strong);
@@ -3506,10 +3549,37 @@
         align-items: center;
         gap: 10px;
         pointer-events: auto;
-        z-index: 2147483005;
+        z-index: 99960;
         white-space: nowrap;
       }
       .st-dock-pick-banner.is-visible { display: flex; }
+      .st-dock-prompt-mask {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 18, 26, 0.42);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: auto;
+        z-index: 99968;
+        padding: 16px;
+      }
+      .st-dock-prompt-box {
+        width: min(310px, calc(100vw - 32px));
+        border-radius: 18px;
+        background: var(--dock-bg-strong);
+        backdrop-filter: blur(18px) saturate(160%);
+        -webkit-backdrop-filter: blur(18px) saturate(160%);
+        border: 1px solid var(--dock-border);
+        box-shadow: var(--dock-shadow);
+        color: var(--dock-text);
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .st-dock-prompt-title { font-size: 13.5px; font-weight: 600; }
+      .st-dock-prompt-actions { display: flex; justify-content: flex-end; gap: 8px; }
       .st-dock-pick-text { overflow: hidden; text-overflow: ellipsis; }
       .st-dock-pick-cancel {
         border: none;
@@ -3739,6 +3809,65 @@
 
   let lastFolderBarKey = '';
 
+  function showInlinePrompt(title, defaultVal = '', placeholder = '') {
+    return new Promise((resolve) => {
+      if (!rootEl) {
+        try { resolve(hostWin.prompt(title, defaultVal)); } catch (_) { resolve(null); }
+        return;
+      }
+      const mask = doc.createElement('div');
+      mask.className = 'st-dock-prompt-mask';
+      const box = doc.createElement('div');
+      box.className = 'st-dock-prompt-box';
+
+      const titleEl = doc.createElement('div');
+      titleEl.className = 'st-dock-prompt-title';
+      titleEl.textContent = title;
+
+      const input = doc.createElement('input');
+      input.type = 'text';
+      input.className = 'st-dock-input';
+      input.value = String(defaultVal || '');
+      input.placeholder = placeholder;
+      input.maxLength = 12;
+
+      const actions = doc.createElement('div');
+      actions.className = 'st-dock-prompt-actions';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'st-dock-ghost-btn';
+      cancelBtn.textContent = '取消';
+      const okBtn = doc.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'st-dock-primary-btn';
+      okBtn.textContent = '确定';
+
+      actions.appendChild(cancelBtn);
+      actions.appendChild(okBtn);
+      box.appendChild(titleEl);
+      box.appendChild(input);
+      box.appendChild(actions);
+      mask.appendChild(box);
+      rootEl.appendChild(mask);
+
+      let done = false;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        mask.remove();
+        resolve(val);
+      };
+      cancelBtn.addEventListener('click', () => finish(null));
+      okBtn.addEventListener('click', () => finish(input.value));
+      mask.addEventListener('pointerdown', (e) => { if (e.target === mask) finish(null); });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); finish(input.value); }
+        else if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+      });
+      setManagedTimeout(() => { try { input.focus(); input.select(); } catch (_) {} }, 20);
+    });
+  }
+
   function renderFolderBar(force = false) {
     if (!folderBarEl) return;
 
@@ -3782,9 +3911,9 @@
       });
 
       if (tab.custom) {
-        btn.addEventListener('dblclick', (e) => {
+        btn.addEventListener('dblclick', async (e) => {
           e.stopPropagation();
-          const next = hostWin.prompt('重命名文件夹：', tab.name);
+          const next = await showInlinePrompt('重命名文件夹', tab.name, '最多 12 个字');
           if (next && next.trim()) {
             const f = state.folders.find((x) => x.id === tab.id);
             if (f) {
@@ -3803,8 +3932,8 @@
     addBtn.type = 'button';
     addBtn.className = 'st-folder-add';
     addBtn.textContent = '+ 文件夹';
-    addBtn.addEventListener('click', () => {
-      const name = hostWin.prompt('输入新文件夹名称（如：音乐、阅读、论坛）：', '');
+    addBtn.addEventListener('click', async () => {
+      const name = await showInlinePrompt('新建文件夹', '', '如：音乐、阅读、论坛');
       if (name && name.trim()) {
         const id = `f_${Date.now().toString(36)}`;
         state.folders.push({ id, name: name.trim().slice(0, 12) });
@@ -4649,8 +4778,8 @@
       });
     });
 
-    itemEditorEl.querySelector('[data-ed-new-folder]')?.addEventListener('click', () => {
-      const name = hostWin.prompt('输入新文件夹名称：', '');
+    itemEditorEl.querySelector('[data-ed-new-folder]')?.addEventListener('click', async () => {
+      const name = await showInlinePrompt('新建文件夹', '', '输入文件夹名称');
       if (name && name.trim()) {
         const id = `f_${Date.now().toString(36)}`;
         state.folders.push({ id, name: name.trim().slice(0, 12) });
@@ -5784,13 +5913,23 @@
         orbEl.classList.add('is-dragging');
       }
       if (orbDrag.moved) {
-        const vw = hostWin.innerWidth;
-        const vh = hostWin.innerHeight;
+        const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
         const { w, h } = getOrbDimensions();
-        orbEl.style.left = `${Math.max(0, Math.min(vw - w, orbDrag.origLeft + dx))}px`;
-        orbEl.style.top = `${Math.max(8, Math.min(vh - h - 8, orbDrag.origTop + dy))}px`;
+        orbEl.style.left = `${Math.max(offsetLeft, Math.min(offsetLeft + vw - w, orbDrag.origLeft + dx))}px`;
+        orbEl.style.top = `${Math.max(offsetTop + 8, Math.min(offsetTop + vh - h - 8, orbDrag.origTop + dy))}px`;
       }
     });
+
+    const commitOrbDragPosition = () => {
+      const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
+      const rect = orbEl.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2 - offsetLeft;
+      state.side = centerX < vw / 2 ? 'left' : 'right';
+      state.topRatio = Math.max(0.02, Math.min(0.92, (rect.top - offsetTop) / Math.max(1, vh)));
+      saveState();
+      positionOrb();
+      scheduleIdleHide();
+    };
 
     orbEl.addEventListener('pointerup', () => {
       if (!orbDrag) return;
@@ -5800,13 +5939,7 @@
       orbEl.classList.remove('is-dragging');
 
       if (wasMoved) {
-        const rect = orbEl.getBoundingClientRect();
-        const centerX = rect.left + rect.width / 2;
-        state.side = centerX < hostWin.innerWidth / 2 ? 'left' : 'right';
-        state.topRatio = Math.max(0.02, Math.min(0.92, rect.top / hostWin.innerHeight));
-        saveState();
-        positionOrb();
-        scheduleIdleHide();
+        commitOrbDragPosition();
       } else if (wasIdle && state.doubleTapWake !== false) {
         clearIdleHide();
         scheduleIdleHide();
@@ -5817,9 +5950,14 @@
     });
 
     orbEl.addEventListener('pointercancel', () => {
+      const wasMoved = Boolean(orbDrag && orbDrag.moved);
       orbDrag = null;
       orbEl.classList.remove('is-dragging');
-      scheduleIdleHide();
+      if (wasMoved) {
+        commitOrbDragPosition();
+      } else {
+        scheduleIdleHide();
+      }
     });
 
     if (verPillBtn) {
@@ -5876,12 +6014,12 @@
       }
     }, { passive: false });
 
-    const sigOpt = uiAbortController ? { signal: uiAbortController.signal } : undefined;
-    doc.addEventListener('pointerdown', onOutsidePointerDown, sigOpt);
-    doc.addEventListener('keydown', onKeyDown, sigOpt);
-    hostWin.addEventListener('resize', positionOrb, sigOpt);
-    hostWin.visualViewport?.addEventListener('resize', positionOrb, sigOpt);
-    hostWin.visualViewport?.addEventListener('scroll', positionOrb, sigOpt);
+    // 不传入 { signal } 选项对象，兼容旧版 iOS Safari / Android WebView（cleanup() 中已显式 removeEventListener）
+    doc.addEventListener('pointerdown', onOutsidePointerDown, false);
+    doc.addEventListener('keydown', onKeyDown, false);
+    hostWin.addEventListener('resize', positionOrb, false);
+    hostWin.visualViewport?.addEventListener('resize', positionOrb, false);
+    hostWin.visualViewport?.addEventListener('scroll', positionOrb, false);
   }
 
   function onKeyDown(e) {
@@ -6287,6 +6425,7 @@
         cleanup();
         return;
       }
+      if (doc.hidden) return;
       hbTick++;
       if (dockedItems.size > 0) {
         pruneDeadItems();
