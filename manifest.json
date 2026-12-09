@@ -5,12 +5,21 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "1df80c2989ba55d462c5018e93871c459d338e90edf8591f7bbb84f757d51af8",
+  "sha256": "5326683b4ba41df33bd774b625612855aec5306d2916a37ff282961654546974",
   "changelog": [
+    {
+      "version": "2.3.1",
+      "date": "2026-12-10",
+      "items": [
+        "【增量扫描限流】每帧最多处理 32 个新增节点，单节点检测异常不会中断同批其他候选；观察器单批超限时触发兜底流程，清理时取消未执行的帧任务，降低卡顿与漏检风险。",
+        "【动态扩展捕获】自动抓取模式启动时挂接已有扩展根节点；#movingDivs 增加受限子树监听，补齐外壳先创建、悬浮窗后插入时的漏检。",
+        "【观察器生命周期】根观察器过期、熔断或节点失联时清除监听标记并取消旧定时器；核心容器高频熔断后短暂停止并重连；热重载重置旧版遗留标记，记忆恢复模式也会重新挂接观察器。"
+      ]
+    },
     {
       "version": "2.3.0",
       "date": "2026-12-10",

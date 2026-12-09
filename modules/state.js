@@ -39,7 +39,12 @@ export const injectedShadowRoots = new Set();
 export const containerObservers = new Map();
 export const elementStyleObservers = new Map();
 export const extraObservers = new Set();
-export const watchedExtRoots = new WeakSet();
+export let watchedExtRoots = new WeakSet();
+
+// 新入口热重载时替换整个 WeakSet，兼容旧版无法枚举/清理的观察器标记。
+export function resetWatchedExtRoots() {
+  watchedExtRoots = new WeakSet();
+}
 export const diagRuntimeErrors = [];
 export const managedTimers = new Set();
 export const externalEventCleanups = [];
@@ -122,10 +127,19 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '2.3.0';
+export const SCRIPT_VERSION = '2.3.1';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '2.3.1',
+    date: '2026-12-10',
+    items: [
+      '【增量扫描限流】每帧最多处理 32 个新增节点，单节点检测异常不会中断同批其他候选；观察器单批超限时触发兜底流程，清理时取消未执行的帧任务，降低卡顿与漏检风险。',
+      '【动态扩展捕获】自动抓取模式启动时挂接已有扩展根节点；#movingDivs 增加受限子树监听，补齐外壳先创建、悬浮窗后插入时的漏检。',
+      '【观察器生命周期】根观察器过期、熔断或节点失联时清除监听标记并取消旧定时器；核心容器高频熔断后短暂停止并重连；热重载重置旧版遗留标记，记忆恢复模式也会重新挂接观察器。',
+    ],
+  },
   {
     version: '2.3.0',
     date: '2026-12-10',

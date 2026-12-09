@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.3.0 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架 — ES Modules 入口)
+ * 玻璃收纳盒 v2.3.1 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架 — ES Modules 入口)
  * 适用环境：SillyTavern 原生扩展（支持 ES Modules 原生加载）
  * 模块结构：
  *  - ./modules/state.js       : 宿主环境、持久化配置、IndexedDB 图标库与共享运行时状态
@@ -25,6 +25,7 @@ import {
   elementStyleObservers,
   extraObservers,
   watchedExtRoots,
+  resetWatchedExtRoots,
   managedTimers,
   externalEventCleanups,
   iconDataUrlCache,
@@ -82,12 +83,16 @@ if (typeof hostWin.__stGlassDockCleanup === 'function') {
     hostWin.__stGlassDockCleanup();
   } catch (_) {}
 }
+// 新版本入口加载后重置共享弱集合，清除旧版本热重载留下的不可枚举标记。
+resetWatchedExtRoots();
 
 // 注册跨模块弱耦合渲染钩子
 hooks.renderOrbIcon = renderOrbIcon;
 hooks.renderItemIcon = renderItemIcon;
 
 const HEARTBEAT_INTERVAL_MS = 5000;
+// 与 WeakSet 配套保存可遍历引用，便于热重载时清除旧实例留下的观察标记。
+const watchedExtRootRefs = new Set();
 
 export function cleanup() {
   if (runtime.isCleanedUp) return;
@@ -171,6 +176,8 @@ export function cleanup() {
     try { obs.disconnect(); } catch (_) {}
   }
   extraObservers.clear();
+  for (const rootNode of watchedExtRootRefs) watchedExtRoots.delete(rootNode);
+  watchedExtRootRefs.clear();
 
   if (dom.rootEl && dom.rootEl.isConnected) dom.rootEl.remove();
   if (dom.styleEl && dom.styleEl.isConnected) dom.styleEl.remove();
@@ -337,42 +344,82 @@ export function init() {
     }
   };
 
-  // 增量微批队列：仅对刚挂载的节点在下一帧 (<16ms) 做精准检测
+  // 增量微批队列：按帧限量处理，避免第三方一次性挂载大量节点时阻塞主线程。
   const pendingNodes = new Set();
+  const MAX_INCREMENTAL_INSPECT_PER_FRAME = 32;
   let pendingRaf = false;
+  let pendingRafId = null;
+  let instanceActive = true;
+  const schedulePendingFlush = () => {
+    if (!instanceActive || runtime.isCleanedUp || pendingRaf || pendingNodes.size === 0) return;
+    pendingRaf = true;
+    pendingRafId = hostWin.requestAnimationFrame(flushPendingNodes);
+  };
   const flushPendingNodes = () => {
     pendingRaf = false;
-    if (runtime.isCleanedUp || pendingNodes.size === 0) return;
-    const batch = Array.from(pendingNodes);
-    pendingNodes.clear();
+    pendingRafId = null;
+    if (!instanceActive || runtime.isCleanedUp) {
+      pendingNodes.clear();
+      return;
+    }
+    if (pendingNodes.size === 0) return;
+
+    const batch = [];
+    for (const node of pendingNodes) {
+      batch.push(node);
+      pendingNodes.delete(node);
+      if (batch.length >= MAX_INCREMENTAL_INSPECT_PER_FRAME) break;
+    }
+
     const beforeCount = dockedItems.size;
     runtime.isBatchDocking = true;
     try {
       for (const node of batch) {
-        if (node && node.isConnected && !isElParked(node)) {
-          inspectContainerElement(node);
-        }
+        if (!node || !node.isConnected || isElParked(node)) continue;
+        // 单节点异常不应中止同一帧剩余候选的检查。
+        try { inspectContainerElement(node); } catch (_) {}
       }
-    } catch (_) {
     } finally {
       runtime.isBatchDocking = false;
     }
-    if (dockedItems.size !== beforeCount) {
-      saveState();
-      updatePreHideStyles();
-      updateCounts();
-      if (runtime.isOpen) flushDirtyIcons();
+    try {
+      if (dockedItems.size !== beforeCount) {
+        saveState();
+        updatePreHideStyles();
+        updateCounts();
+        if (runtime.isOpen) flushDirtyIcons();
+      }
+    } catch (_) {
+      // UI/持久化更新失败不应阻断其余待检查节点。
     }
+
+    // 还有积压节点时留到下一帧，不在当前帧无限循环。
+    schedulePendingFlush();
   };
   const queueIncrementalInspect = (node) => {
     if (!node || node.nodeType !== 1 || node.id === ROOT_ID) return;
     if (isHardForbiddenZone(node)) return;
     pendingNodes.add(node);
-    if (!pendingRaf) {
-      pendingRaf = true;
-      hostWin.requestAnimationFrame(flushPendingNodes);
+    schedulePendingFlush();
+  };
+
+  // 观察器单批达到上限时，交给已有低频扫描/记忆恢复流程兜底，避免静默漏掉后续节点。
+  const scheduleCandidateFallback = () => {
+    if (shouldAutoDiscover()) {
+      scheduleScan(380);
+    } else if (hasPendingRememberedBalls()) {
+      scheduleRestoreRememberedBalls();
     }
   };
+  externalEventCleanups.push(() => {
+    instanceActive = false;
+    if (pendingRafId !== null) {
+      try { hostWin.cancelAnimationFrame(pendingRafId); } catch (_) {}
+      pendingRafId = null;
+    }
+    pendingRaf = false;
+    pendingNodes.clear();
+  });
 
   // 短生命周期监听（30s + 频率与节点数双重熔断），防止第三方高频渲染容器拖死主线程
   const watchExtensionRoot = (rootNode) => {
@@ -382,13 +429,29 @@ export function init() {
     // 跳过已包含大量节点的既有大面板/页面主容器，避免挂上高开销 subtree 监听
     if (rootNode.childElementCount > 40) return;
     watchedExtRoots.add(rootNode);
+    watchedExtRootRefs.add(rootNode);
     try {
       let winStart = 0;
       let hitCount = 0;
+      let stopped = false;
+      let observerTimerId = null;
+      const stopWatchingRoot = () => {
+        if (stopped) return;
+        stopped = true;
+        if (observerTimerId !== null) {
+          try { hostWin.clearTimeout(observerTimerId); } catch (_) {}
+          managedTimers.delete(observerTimerId);
+          observerTimerId = null;
+        }
+        try { obs.disconnect(); } catch (_) {}
+        extraObservers.delete(obs);
+        // 清除弱集合标记，节点被扩展卸载后再次挂载时允许重新建立观察器。
+        watchedExtRoots.delete(rootNode);
+        watchedExtRootRefs.delete(rootNode);
+      };
       const obs = new MutationObserver((muts) => {
         if (runtime.isCleanedUp || !rootNode.isConnected) {
-          try { obs.disconnect(); } catch (_) {}
-          extraObservers.delete(obs);
+          stopWatchingRoot();
           return;
         }
         if (runtime.isInternalReparenting) return;
@@ -397,9 +460,8 @@ export function init() {
           winStart = now;
           hitCount = 1;
         } else if (++hitCount > 24) {
-          // 500ms 内高频变动超过 24 次，自动熔断防止手机端卡死
-          try { obs.disconnect(); } catch (_) {}
-          extraObservers.delete(obs);
+          // 500ms 内高频变动超过 24 次，自动熔断防止手机端卡死。
+          stopWatchingRoot();
           return;
         }
         let inspectedInBatch = 0;
@@ -407,7 +469,10 @@ export function init() {
           if (!m.addedNodes) continue;
           for (const added of m.addedNodes) {
             if (!added || added.nodeType !== 1) continue;
-            if (++inspectedInBatch > 40) return;
+            if (++inspectedInBatch > 40) {
+              scheduleCandidateFallback();
+              return;
+            }
             tryImmediateRebind(added);
             if (shouldAutoDiscover()) {
               queueIncrementalInspect(added);
@@ -419,11 +484,13 @@ export function init() {
       });
       obs.observe(rootNode, { childList: true, subtree: true });
       extraObservers.add(obs);
-      setManagedTimeout(() => {
-        try { obs.disconnect(); } catch (_) {}
-        extraObservers.delete(obs);
+      observerTimerId = setManagedTimeout(() => {
+        stopWatchingRoot();
       }, 30000);
-    } catch (_) {}
+    } catch (_) {
+      watchedExtRoots.delete(rootNode);
+      watchedExtRootRefs.delete(rootNode);
+    }
   };
 
   const onTopMutation = (mutations) => {
@@ -467,18 +534,52 @@ export function init() {
   runtime.htmlObserver = new MutationObserver(onTopMutation);
   runtime.htmlObserver.observe(doc.documentElement, { childList: true, subtree: false });
 
-  // 定向监听 #movingDivs 与 #sheld（绝不深入 #chat）
+  // 在已有扩展根节点上也建立短期观察：解决插件根容器先创建、悬浮窗稍后才插入的漏检。
+  if (shouldAutoDiscover() || hasPendingRememberedBalls()) {
+    for (const rootNode of Array.from(doc.body?.children || [])) {
+      watchExtensionRoot(rootNode);
+    }
+  }
+
+  // 定向监听 SillyTavern 悬浮容器：#movingDivs 允许受限的子树监听；#sheld 只监听直属子节点，绝不深入 #chat。
   for (const stContainerId of ['movingDivs', 'sheld']) {
     const cEl = doc.getElementById(stContainerId);
     if (cEl) {
       try {
+        let winStart = 0;
+        let hitCount = 0;
         const cObs = new MutationObserver((muts) => {
-          if (runtime.isCleanedUp) return;
+          if (runtime.isCleanedUp || runtime.isInternalReparenting) return;
+          const now = Date.now();
+          if (now - winStart > 500) {
+            winStart = now;
+            hitCount = 1;
+          } else if (++hitCount > 24) {
+            // 高频期间短暂暂停观察，随后自动重连；不能永久丢失核心悬浮容器监听。
+            try { cObs.disconnect(); } catch (_) {}
+            extraObservers.delete(cObs);
+            scheduleCandidateFallback();
+            setManagedTimeout(() => {
+              if (runtime.isCleanedUp || !cEl.isConnected) return;
+              winStart = 0;
+              hitCount = 0;
+              try {
+                cObs.observe(cEl, { childList: true, subtree: stContainerId === 'movingDivs' });
+                extraObservers.add(cObs);
+              } catch (_) {}
+            }, 2000);
+            return;
+          }
+          let inspectedInBatch = 0;
           for (const m of muts) {
             if (!m.addedNodes) continue;
             for (const added of m.addedNodes) {
               if (!added || added.nodeType !== 1) continue;
               if (added.id === 'chat' || added.id === 'form_sheld' || added.id === 'send_form') continue;
+              if (++inspectedInBatch > 40) {
+                scheduleCandidateFallback();
+                return;
+              }
               tryImmediateRebind(added);
               if (shouldAutoDiscover()) {
                 queueIncrementalInspect(added);
@@ -488,7 +589,7 @@ export function init() {
             }
           }
         });
-        cObs.observe(cEl, { childList: true, subtree: false });
+        cObs.observe(cEl, { childList: true, subtree: stContainerId === 'movingDivs' });
         extraObservers.add(cObs);
       } catch (_) {}
     }
@@ -527,8 +628,14 @@ export function init() {
     if (hasPendingRememberedBalls()) {
       restoreRememberedBalls();
     }
-    if (shouldAutoDiscover() && hbTick % 2 === 0) {
-      scanFloatingElements();
+    if (hbTick % 2 === 0) {
+      // 定期重新挂接已过期的根观察器；仅自动抓取模式执行全局扫描，记忆恢复模式不扩大收纳范围。
+      if (shouldAutoDiscover() || hasPendingRememberedBalls()) {
+        for (const rootNode of Array.from(doc.body?.children || [])) {
+          watchExtensionRoot(rootNode);
+        }
+      }
+      if (shouldAutoDiscover()) scanFloatingElements();
     }
   }, HEARTBEAT_INTERVAL_MS);
 
