@@ -5,12 +5,31 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "7de2004439044971cf453a6b505a3277fc331207c9d063fd4841fcc684076ca7",
   "changelog": [
+    {
+      "version": "2.2.0",
+      "date": "2026-12-10",
+      "items": [
+        "【全平台混合输入事件引擎（Android / iOS / iPadOS / macOS / PC）】不再仅凭 maxTouchPoints 一刀切判定触控，改为实时感知每次交互的真实 pointerType（touch / mouse / pen）：iPad 外接键鼠、Windows 触控本鼠标点击与 macOS Safari 统一走标准 pointer+mouse+click 链，手机/平板手指点按才走防双击反转触控链。",
+        "【iOS / iPadOS / macOS Safari 深度兼容】为 IndexedDB 打开增加 1500ms 超时降级保护（避免 iOS 隐私模式或 WKWebView 挂起）；补全 orientationchange 横竖屏/分屏重算、全触控控件 -webkit-touch-callout: none / -webkit-tap-highlight-color: transparent 防长按弹出系统菜单，以及触控设备下悬停态粘滞防护。",
+        "【跨设备同步一致性增强】buildBallFingerprint 过滤各端响应式/主题类名（mobile/desktop/tablet/ios/android/dark/light/sp-day 等）消除多端指纹漂移；按设备形态（mobile / tablet / desktop）独立记忆悬浮球停靠位置；installDragNeutralizer 补齐 blur 失焦复位防止切后台手势锁死。"
+      ]
+    },
+    {
+      "version": "2.1.3",
+      "date": "2026-12-10",
+      "items": [
+        "【修复 Shadow DOM 悬浮窗（如「构画」）实时点击测试误报无响应】snapshotVisibleOverlays() 新增穿透顶层 ShadowRoot 检测弹窗/面板变化，不再漏检在 Shadow DOM 内部展开的面板。",
+        "【修复外壳型悬浮球（如 om-fab-main）直移误报锁死】ERR_PREHIDE_CLIP_CONFLICT 仅将带 !important 的内联 pointer-events: none 判定为收纳盒锁定，不再把插件自身外壳内联 pointer-events: none 误报为冲突。",
+        "【修复复合面板容器误收与长文本标签溢出（如 Living Japan）】当恢复或收纳到包含内嵌面板与显式触发按钮（如 #living-japan-open）的复合外层容器时自动下钻到触发按钮，并限制 inferElementLabel 文本长度（>36 字视为面板正文而非按钮名）。",
+        "【修复视频/Canvas 桌宠（如 st-chatu8-fab）被旧配置锁定在直移模式失效】将 Canvas / Video 像素级桌宠强制镜像护栏提升至 userMode 之前，彻底避免旧配置强制直移导致无法点击。"
+      ]
+    },
     {
       "version": "2.1.2",
       "date": "2026-12-10",
