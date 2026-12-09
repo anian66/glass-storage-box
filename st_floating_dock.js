@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.2.0 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.2.1 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,18 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.2.0';
+  const SCRIPT_VERSION = '2.2.1';
   const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.2.1',
+      date: '2026-12-10',
+      items: [
+        '【彻底消除 om-fab-main 外壳型直移误报锁死】ERR_PREHIDE_CLIP_CONFLICT 在仅检测到内联 pointer-events: none 但无 clip-path/停泊标记时，自动校验内部可点击子按钮（resolveClickTarget）是否可交互，不再将自带 pointer-events: none !important 的外壳容器误报为锁死。',
+        '【彻底修复 Living Japan 等复合面板容器误收与直移裁切】将复合容器自动下钻（如 div#living-japan-floating-control -> button#living-japan-open）前置至 dockElement 入口覆盖即时拦截路径，并将内嵌面板防裁切护栏提升至 userMode 之前。',
+      ],
+    },
     {
       version: '2.2.0',
       date: '2026-12-10',
@@ -1774,13 +1782,14 @@
     if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO') return false;
     if (el.querySelector && el.querySelector('video, canvas')) return false;
 
+    // 球与面板合一的复合容器不可直移，防止弹出面板被 46px 图标格裁切（优先于旧配置）
+    if (hasEmbeddedPopupOrPanel(el)) return false;
+
     if (userMode === 'reparent') return true;
 
     // 自动模式安全护栏：
     // 1. React / Vue / Svelte / Angular 等 VDOM 托管节点不直移，防止框架 removeChild 报错
     if (hasFrameworkVdomMarker(el)) return false;
-    // 3. 球与面板合一的复合容器不直移，防止弹出面板被 46px 图标格裁切
-    if (hasEmbeddedPopupOrPanel(el)) return false;
     // 4. 位于带 ID 父容器（如 #living-japan-floating-control / #sheld / #movingDivs）内的子节点不直移，防止祖先作用域 CSS 失效
     const p = el.parentElement;
     if (p && p !== doc.body && p !== doc.documentElement) {
@@ -5248,11 +5257,21 @@
         const hasParkedClass = el.classList?.contains?.('st-dock-parked');
         // 仅在真正被收纳盒停泊属性/预隐藏 clip-path/收纳盒施加的 !important 内联 pointer-events:none 锁死时才报错；
         // 不把原插件自身外壳（如 om-fab-main 外层非 !important 的 pointer-events:none、内层按钮可点击）误报为锁死！
+        let hasInteractiveChild = false;
+        if (inlinePe === 'none' && !clipVal.includes('100%') && snap.attrs.parked !== '1' && !hasParkedClass) {
+          try {
+            const innerTarget = resolveClickTarget(el);
+            if (innerTarget && innerTarget !== el) {
+              const ics = hostWin.getComputedStyle(innerTarget);
+              if (ics && ics.pointerEvents !== 'none') hasInteractiveChild = true;
+            }
+          } catch (_) {}
+        }
         const isActuallyLockedByDock =
           clipVal.includes('100%') ||
           snap.attrs.parked === '1' ||
           hasParkedClass ||
-          (inlinePe === 'none' && inlinePePrio === 'important');
+          (inlinePe === 'none' && inlinePePrio === 'important' && !hasInteractiveChild);
         if (isActuallyLockedByDock) {
           issues.push({
             severity: 'error',
@@ -6656,6 +6675,18 @@
   function dockElement(el, forceManual = false, meta = {}) {
     if (!el || el.nodeType !== 1) return false;
     el = promoteToClickableFloatingOwner(el);
+    // 若目标是含内嵌面板的复合外层 DIV（如 div#living-japan-floating-control），自动下钻至内部显式触发按钮（如 button#living-japan-open）
+    if (!forceManual && el.tagName === 'DIV' && hasEmbeddedPopupOrPanel(el)) {
+      try {
+        const innerTrigger = el.querySelector('button[id*="open" i], button[id*="fab" i], button[id*="toggle" i]');
+        if (innerTrigger && isCandidateVisible(innerTrigger) && !isHardForbiddenZone(innerTrigger)) {
+          el = innerTrigger;
+          if (meta && meta.preferredSig) {
+            meta = { ...meta, preferredSig: '' };
+          }
+        }
+      } catch (_) {}
+    }
     if (isForbiddenZone(el)) return false;
     if (!forceManual && isExcludedElement(el)) return false;
     if (isElParked(el)) return false;
