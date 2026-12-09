@@ -1,0 +1,1804 @@
+/**
+ * dockEngine.js — 停泊与原生直移引擎、VDOM 硬护栏、ResizeObserver 展开同步、安全 SVG 克隆与事件模拟
+ */
+import {
+  hostWin,
+  doc,
+  SHADOW_STYLE_ATTR,
+  PRESET_ICONS,
+  CLONE_MAX_NODES,
+  state,
+  runtime,
+  dockedItems,
+  releasedElements,
+  injectedShadowRoots,
+  containerObservers,
+  elementStyleObservers,
+  extraObservers,
+  saveState,
+  updatePreHideStyles,
+  resolveItemCustomIconUrl,
+  isSafeImageUrl,
+  isPrimaryTouchDevice,
+  setManagedTimeout,
+} from './state.js';
+import {
+  getElementSignature,
+  detectSourceCategory,
+  detectFunctionalPreset,
+  inferElementLabel,
+  isCandidateVisible,
+  isDockedElementAlive,
+  isElementExpandedPanel,
+  hasLargeVisibleChild,
+  isHardForbiddenZone,
+  buildBallFingerprint,
+  promoteToClickableFloatingOwner,
+  scanFloatingElements,
+} from './scanner.js';
+import { recordDiagError } from './diagnostics.js';
+import {
+  insertSlotByOrder,
+  updateCounts,
+  updateReleasedBar,
+  setPanelOpen,
+  renderItemEditor,
+  switchSubView,
+  applyFolderFilter,
+  schedulePositionOrb,
+} from './ui.js';
+
+export function watchDockedElementStyle(el) {
+  if (!el || el.nodeType !== 1 || elementStyleObservers.has(el)) return;
+  try {
+    let winStart = 0;
+    let hitCount = 0;
+    let rafScheduled = false;
+    const obs = new MutationObserver(() => {
+      if (runtime.isCleanedUp || !el.isConnected || runtime.isDiagOpen) return;
+      const now = Date.now();
+      if (now - winStart > 500) {
+        winStart = now;
+        hitCount = 1;
+      } else {
+        hitCount++;
+        if (hitCount > 12) {
+          // 频率熔断：防止与第三方插件的 MutationObserver / 滚动样式写入陷入死循环卡死页面
+          try { obs.disconnect(); } catch (_) {}
+          elementStyleObservers.delete(el);
+          const sig = el.dataset?.stDockSig || el.id || el.tagName;
+          recordDiagError(
+            'ERR_STYLE_OBSERVER_LOOP',
+            'watchDockedElementStyle',
+            `检测到「${sig}」高频修改样式（500ms 内 >12 次），已自动熔断样式守护防止页面卡死`,
+            null,
+            { sig, tag: el.tagName, id: el.id || '' }
+          );
+          return;
+        }
+      }
+      if (rafScheduled) return;
+      rafScheduled = true;
+      hostWin.requestAnimationFrame(() => {
+        rafScheduled = false;
+        if (runtime.isCleanedUp || !el.isConnected || runtime.isDiagOpen || elementStyleObservers.get(el) !== obs) return;
+        const sig = el.dataset?.stDockSig;
+        const item = sig ? dockedItems.get(sig) : null;
+        if (!item || item.el !== el || item.expandedOpen || item.isDispatchingClick) return;
+        // 展开检测在 rAF 异步执行，避免在 MutationObserver 微任务中触发同步回流；内部写入后立即 takeRecords() 消除自激
+        if (isElementExpandedPanel(el)) {
+          item.expandedOpen = true;
+          item.collapseMissCount = 0;
+          item.expandGraceUntil = Date.now() + 900;
+          unparkEl(el);
+          try { obs.takeRecords(); } catch (_) {}
+          return;
+        }
+        const curClip = el.style?.getPropertyValue?.('clip-path') || '';
+        const curPrio = el.style?.getPropertyPriority?.('clip-path') || '';
+        if (curClip !== 'inset(100%)' || curPrio !== 'important' || el.getAttribute('data-st-dock-parked') !== '1') {
+          el.removeAttribute('data-st-dock-open');
+          el.classList.add('st-dock-parked');
+          el.setAttribute('data-st-dock-parked', '1');
+          try {
+            el.style.setProperty('clip-path', 'inset(100%)', 'important');
+            el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+            el.style.setProperty('pointer-events', 'none', 'important');
+          } catch (_) {}
+          try { obs.takeRecords(); } catch (_) {}
+        }
+      });
+    });
+    obs.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'data-st-dock-parked'] });
+    elementStyleObservers.set(el, obs);
+  } catch (_) {}
+}
+
+export function watchDockedContainer(el) {
+  watchDockedElementStyle(el);
+  const parent = el?.parentNode;
+  if (!parent || parent === doc.body || parent === doc.documentElement) return;
+  if (containerObservers.has(parent)) return;
+  try {
+    const hostId = parent.host ? parent.host.id || '' : '';
+    const obs = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (!m.addedNodes || m.addedNodes.length === 0) continue;
+        for (const added of m.addedNodes) {
+          if (!added || added.nodeType !== 1) continue;
+          const sig = getElementSignature(added, hostId);
+          if (sig && dockedItems.has(sig)) {
+            dockElement(added, false, { hostId });
+          }
+        }
+      }
+    });
+    obs.observe(parent, { childList: true, subtree: false });
+    containerObservers.set(parent, obs);
+  } catch (_) {}
+}
+
+const savedInlineClipMap = new WeakMap();
+
+export function parkEl(el) {
+  if (!el || el.nodeType !== 1) return;
+  ensureParkedStyleInRoot(el);
+  watchDockedContainer(el);
+  observeExpandedState(el);
+  if (!savedInlineClipMap.has(el)) {
+    savedInlineClipMap.set(el, {
+      clip: el.style?.getPropertyValue?.('clip-path') || '',
+      clipPrio: el.style?.getPropertyPriority?.('clip-path') || '',
+      wkClip: el.style?.getPropertyValue?.('-webkit-clip-path') || '',
+      wkClipPrio: el.style?.getPropertyPriority?.('-webkit-clip-path') || '',
+      pe: el.style?.getPropertyValue?.('pointer-events') || '',
+      pePrio: el.style?.getPropertyPriority?.('pointer-events') || '',
+    });
+  }
+  el.removeAttribute('data-st-dock-open');
+  el.classList.add('st-dock-parked');
+  el.setAttribute('data-st-dock-parked', '1');
+  try {
+    // 内联 !important 优先级高于一切样式表规则（含 all: initial !important），同时禁用已隐藏原位的幽灵触控误触（不影响程序派发 dispatchEvent）
+    el.style.setProperty('clip-path', 'inset(100%)', 'important');
+    el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+    el.style.setProperty('pointer-events', 'none', 'important');
+  } catch (_) {}
+  try { elementStyleObservers.get(el)?.takeRecords?.(); } catch (_) {}
+}
+
+export function unparkEl(el) {
+  if (!el || el.nodeType !== 1) return;
+  el.classList.remove('st-dock-parked');
+  el.removeAttribute('data-st-dock-parked');
+  el.setAttribute('data-st-dock-open', '1');
+  try {
+    const prev = savedInlineClipMap.get(el);
+    savedInlineClipMap.delete(el);
+    if (prev && prev.clip) {
+      el.style.setProperty('clip-path', prev.clip, prev.clipPrio);
+    } else {
+      el.style.removeProperty('clip-path');
+    }
+    if (prev && prev.wkClip) {
+      el.style.setProperty('-webkit-clip-path', prev.wkClip, prev.wkClipPrio);
+    } else {
+      el.style.removeProperty('-webkit-clip-path');
+    }
+    if (prev && prev.pe) {
+      el.style.setProperty('pointer-events', prev.pe, prev.pePrio);
+    } else {
+      el.style.removeProperty('pointer-events');
+    }
+  } catch (_) {}
+  try { elementStyleObservers.get(el)?.takeRecords?.(); } catch (_) {}
+}
+
+export function isElParked(el) {
+  if (!el || el.nodeType !== 1) return false;
+  return el.classList.contains('st-dock-parked') || el.getAttribute('data-st-dock-parked') === '1' || el.getAttribute('data-st-dock-reparented') === '1';
+}
+
+
+
+export function pruneContainerObservers() {
+  for (const [parent, obs] of Array.from(containerObservers.entries())) {
+    if (!parent || !parent.isConnected) {
+      try { obs.disconnect(); } catch (_) {}
+      containerObservers.delete(parent);
+      continue;
+    }
+    let stillReferenced = false;
+    for (const item of dockedItems.values()) {
+      if (item.el?.parentNode === parent || item.reparentRecord?.originalParent === parent) {
+        stillReferenced = true;
+        break;
+      }
+    }
+    if (!stillReferenced) {
+      try { obs.disconnect(); } catch (_) {}
+      containerObservers.delete(parent);
+    }
+  }
+}
+
+
+export function isElementReparented(el) {
+  return Boolean(el && el.nodeType === 1 && el.getAttribute('data-st-dock-reparented') === '1');
+}
+
+
+export function ensureParkedStyleInRoot(el) {
+  const root = el.getRootNode?.();
+  if (!root || root === doc) return;
+  if (root.querySelector && root.querySelector(`style[${SHADOW_STYLE_ATTR}]`)) return;
+  try {
+    const st = doc.createElement('style');
+    st.setAttribute(SHADOW_STYLE_ATTR, 'true');
+    st.textContent = `.st-dock-parked, [data-st-dock-parked="1"] { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; }`;
+    root.appendChild(st);
+    injectedShadowRoots.add(root);
+  } catch (_) {}
+}
+
+
+// ==================== v2.0 双模智能适配引擎（原生直移 + 样式代理锁 + 拖拽免疫） ====================
+
+const dragNeutralizerMap = new WeakMap();
+const nativeReparentMetaMap = new WeakMap();
+
+export function installDragNeutralizer(el) {
+  if (!el || dragNeutralizerMap.has(el)) return false;
+  let hadDraggable = false;
+  try {
+    const jq = hostWin.$ || window.$;
+    if (typeof jq === 'function') {
+      const $el = jq(el);
+      if ($el && typeof $el.data === 'function' && $el.data('ui-draggable') && typeof $el.draggable === 'function') {
+        $el.draggable('disable');
+        hadDraggable = true;
+      }
+    }
+  } catch (_) {}
+
+  let pointerActive = false;
+  let downX = 0;
+  let downY = 0;
+  const getPt = (e) => {
+    const t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
+    return { x: Number(t?.clientX) || 0, y: Number(t?.clientY) || 0 };
+  };
+  const onDown = (e) => {
+    pointerActive = true;
+    const pt = getPt(e);
+    downX = pt.x;
+    downY = pt.y;
+  };
+  const onUp = () => { pointerActive = false; };
+  const onBlockDrag = (e) => {
+    if (e.type === 'dragstart') {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (pointerActive) {
+      const pt = getPt(e);
+      if (Math.hypot(pt.x - downX, pt.y - downY) > 6) {
+        e.stopPropagation();
+      }
+    }
+  };
+
+  el.addEventListener('pointerdown', onDown, true);
+  el.addEventListener('mousedown', onDown, true);
+  el.addEventListener('touchstart', onDown, { capture: true, passive: true });
+  hostWin.addEventListener('pointerup', onUp, true);
+  hostWin.addEventListener('pointercancel', onUp, true);
+  hostWin.addEventListener('mouseup', onUp, true);
+  hostWin.addEventListener('touchend', onUp, true);
+  hostWin.addEventListener('touchcancel', onUp, true);
+  hostWin.addEventListener('blur', onUp, false);
+  el.addEventListener('dragstart', onBlockDrag, true);
+  el.addEventListener('mousemove', onBlockDrag, true);
+  el.addEventListener('touchmove', onBlockDrag, { capture: true, passive: true });
+  el.addEventListener('pointermove', onBlockDrag, true);
+
+  dragNeutralizerMap.set(el, {
+    hadDraggable,
+    cleanup() {
+      el.removeEventListener('pointerdown', onDown, true);
+      el.removeEventListener('mousedown', onDown, true);
+      el.removeEventListener('touchstart', onDown, true);
+      hostWin.removeEventListener('pointerup', onUp, true);
+      hostWin.removeEventListener('pointercancel', onUp, true);
+      hostWin.removeEventListener('mouseup', onUp, true);
+      hostWin.removeEventListener('touchend', onUp, true);
+      hostWin.removeEventListener('touchcancel', onUp, true);
+      hostWin.removeEventListener('blur', onUp, false);
+      el.removeEventListener('dragstart', onBlockDrag, true);
+      el.removeEventListener('mousemove', onBlockDrag, true);
+      el.removeEventListener('touchmove', onBlockDrag, true);
+      el.removeEventListener('pointermove', onBlockDrag, true);
+      if (hadDraggable) {
+        try {
+          const jq = hostWin.$ || window.$;
+          if (typeof jq === 'function') {
+            const $el = jq(el);
+            if ($el && typeof $el.draggable === 'function') $el.draggable('enable');
+          }
+        } catch (_) {}
+      }
+    },
+  });
+  return hadDraggable;
+}
+
+export function removeDragNeutralizer(el) {
+  const rec = dragNeutralizerMap.get(el);
+  if (rec) {
+    rec.cleanup();
+    dragNeutralizerMap.delete(el);
+  }
+}
+
+export function hasFrameworkVdomMarker(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const checkNode = (n) => {
+    if (!n) return false;
+    if (n.tagName && n.tagName.includes('-')) return true;
+    if (n.hasAttribute && (n.hasAttribute('data-v-app') || n.hasAttribute('data-reactroot') || n.hasAttribute('x-data'))) return true;
+    try {
+      for (const k of Object.keys(n)) {
+        if (/^(__reactFiber|__reactProps|__reactContainer|__vueParentComponent|__vue__|__vnode|_vtc|__svelte|__ngContext__|_x_dataStack|_\$litPart\$|\$\$click|__k$)/.test(k)) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  };
+  if (checkNode(el)) return true;
+  const p = el.parentElement;
+  if (p && p !== doc.body && p !== doc.documentElement) {
+    if (p.id === 'app' || p.id === 'root' || checkNode(p)) return true;
+  }
+  return false;
+}
+
+export function hasEmbeddedPopupOrPanel(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.children && el.children.length > 8) return true;
+  if (hasLargeVisibleChild(el, 0)) return true;
+  try {
+    if (el.querySelector && el.querySelector('[role="dialog"], [aria-modal="true"], [class*="panel" i], [class*="modal" i], [class*="drawer" i], [class*="popup" i]')) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+const REPARENT_BREAKER_WINDOW_MS = 1000;
+const REPARENT_BREAKER_MAX_OPS = 6;
+export const reparentFreqMap = new Map();
+export const reparentTrippedSigs = new Set();
+
+export function drainReparentObserverRecords() {
+  try { runtime.bodyObserver?.takeRecords?.(); } catch (_) {}
+  try { runtime.htmlObserver?.takeRecords?.(); } catch (_) {}
+  for (const obs of containerObservers.values()) {
+    try { obs?.takeRecords?.(); } catch (_) {}
+  }
+  for (const obs of extraObservers) {
+    try { obs?.takeRecords?.(); } catch (_) {}
+  }
+}
+
+export function checkReparentCircuitBreaker(sig, scope, el) {
+  if (!sig || runtime.isCleanedUp) return false;
+  if (reparentTrippedSigs.has(sig)) return true;
+  const now = Date.now();
+  let rec = reparentFreqMap.get(sig);
+  if (!rec || now - rec.winStart > REPARENT_BREAKER_WINDOW_MS) {
+    rec = { winStart: now, count: 1 };
+    reparentFreqMap.set(sig, rec);
+    return false;
+  }
+  rec.count += 1;
+  if (rec.count > REPARENT_BREAKER_MAX_OPS) {
+    reparentTrippedSigs.add(sig);
+    state.itemModes[sig] = 'mirror';
+    saveState();
+    recordDiagError(
+      'ERR_REPARENT_LOOP',
+      scope,
+      `检测到「${sig}」节点搬移频率过高（${REPARENT_BREAKER_WINDOW_MS}ms 内 >${REPARENT_BREAKER_MAX_OPS} 次），已触发熔断并自动降级为镜像代理模式`,
+      null,
+      { sig, tag: el?.tagName || '', id: el?.id || '' }
+    );
+    return true;
+  }
+  return false;
+}
+
+export function shouldUseNativeReparent(el, sig, hostId = '', isIsland = false, autoPreset = null) {
+  if (reparentTrippedSigs.has(sig)) return false;
+  const userMode = state.itemModes && state.itemModes[sig];
+  if (userMode === 'mirror') return false;
+
+  const custom = state.customIcons && state.customIcons[sig];
+  const hasCustomOverlayIcon =
+    (custom && (custom.type === 'image' || custom.type === 'preset')) ||
+    (isIsland && autoPreset && PRESET_ICONS[autoPreset] && (!custom || custom.type !== 'native'));
+  if (hasCustomOverlayIcon) return false;
+
+  // Shadow DOM 节点不可跨根直移（会丢失 Shadow 内部样式表）
+  if (hostId || (el.getRootNode && el.getRootNode() !== doc)) return false;
+  // Canvas / Video 像素级桌宠（如 st-chatu8-fab 视频模式外壳带 pointer-events: none）必须保持镜像代理
+  if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO') return false;
+  if (el.querySelector && el.querySelector('video, canvas')) return false;
+
+  // 球与面板合一的复合容器不可直移，防止弹出面板被 46px 图标格裁切（优先于旧配置）
+  if (hasEmbeddedPopupOrPanel(el)) return false;
+
+  // 硬护栏（不可被用户模式绕过）：React / Vue / Svelte / Angular 等 VDOM 托管节点严禁直移，防止框架 removeChild 崩溃
+  if (hasFrameworkVdomMarker(el)) return false;
+
+  if (userMode === 'reparent') return true;
+
+  // 自动模式安全护栏：
+  // 4. 位于带 ID 父容器（如 #living-japan-floating-control / #sheld / #movingDivs）内的子节点不直移，防止祖先作用域 CSS 失效
+  const p = el.parentElement;
+  if (p && p !== doc.body && p !== doc.documentElement) {
+    if (p.id || (p.className && typeof p.className === 'string' && p.className.trim())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function mountNativeReparent(item) {
+  const { el, stageEl, sig } = item;
+  if (!el || !stageEl || !el.isConnected) return false;
+  if (checkReparentCircuitBreaker(sig, 'mountNativeReparent', el)) {
+    item.dockMode = 'mirror';
+    parkEl(el);
+    if (runtime.isOpen) renderItemIcon(item);
+    else item.iconDirty = true;
+    return false;
+  }
+
+  // 无论之前是否带停泊标记，直移前一律彻底清除停泊类/属性与内联 clip-path/pointer-events，防止盒内隐身或无法点击
+  if (isElParked(el) || el.hasAttribute('data-st-dock-parked') || el.classList.contains('st-dock-parked')) {
+    unparkEl(el);
+  }
+  el.removeAttribute('data-st-dock-parked');
+  el.classList.remove('st-dock-parked');
+  try {
+    if (el.style.getPropertyValue('clip-path') === 'inset(100%)') el.style.removeProperty('clip-path');
+    if (el.style.getPropertyValue('-webkit-clip-path') === 'inset(100%)') el.style.removeProperty('-webkit-clip-path');
+    if (el.style.getPropertyValue('pointer-events') === 'none') el.style.removeProperty('pointer-events');
+  } catch (_) {}
+  const sObs = elementStyleObservers.get(el);
+  if (sObs) {
+    try { sObs.disconnect(); } catch (_) {}
+    elementStyleObservers.delete(el);
+  }
+
+  let origW = 44;
+  let origH = 44;
+  try {
+    const rect = el.getBoundingClientRect();
+    origW = Math.max(20, Math.min(160, rect.width || 44));
+    origH = Math.max(20, Math.min(160, rect.height || 44));
+  } catch (_) {}
+
+  const record = {
+    originalParent: el.parentNode,
+    originalNextSibling: el.nextSibling,
+    originalCssText: el.style ? el.style.cssText : '',
+    origW,
+    origH,
+  };
+  item.reparentRecord = record;
+  nativeReparentMetaMap.set(el, record);
+
+  const maxBox = 44;
+  const scale = Math.min(maxBox / origW, maxBox / origH, 1);
+
+  const custom = state.customIcons[sig];
+  stageEl.dataset.shape = custom?.shape || 'rounded';
+  stageEl.classList.add('is-native-reparent');
+  stageEl.innerHTML = '';
+
+  const wrap = doc.createElement('div');
+  wrap.className = 'st-dock-native-wrap';
+  wrap.style.width = `${origW}px`;
+  wrap.style.height = `${origH}px`;
+  wrap.style.setProperty('--native-base-scale', scale.toFixed(3));
+
+  runtime.isInternalReparenting = true;
+  try {
+    wrap.appendChild(el);
+    stageEl.appendChild(wrap);
+  } finally {
+    drainReparentObserverRecords();
+    runtime.isInternalReparenting = false;
+  }
+
+  el.setAttribute('data-st-dock-reparented', '1');
+  // 通过高优先级 CSS 规则 (#st-glass-dock-root .st-dock-native-wrap > [data-st-dock-reparented="1"]) 锁定布局，不再劫持 el.style
+  try {
+    el.style.setProperty('position', 'relative', 'important');
+    el.style.setProperty('top', 'auto', 'important');
+    el.style.setProperty('left', 'auto', 'important');
+    el.style.setProperty('right', 'auto', 'important');
+    el.style.setProperty('bottom', 'auto', 'important');
+    el.style.setProperty('margin', '0', 'important');
+    el.style.setProperty('z-index', 'auto', 'important');
+    el.style.setProperty('transform', 'none', 'important');
+  } catch (_) {}
+  installDragNeutralizer(el);
+  unobserveExpandedState(el);
+  item.dockMode = 'reparent';
+  item.iconDirty = false;
+  return true;
+}
+
+export function unmountNativeReparent(item) {
+  const { el, stageEl, reparentRecord } = item;
+  if (!el || !reparentRecord) return;
+  if (!runtime.isCleanedUp && checkReparentCircuitBreaker(item.sig, 'unmountNativeReparent', el)) {
+    // 熔断触发后记录并阻止后续反复直移；若当前节点仍在槽位内则完成本次安全归位
+    if (!stageEl || !stageEl.contains(el)) return;
+  }
+
+  removeDragNeutralizer(el);
+  el.removeAttribute('data-st-dock-reparented');
+
+  try {
+    if (el.style) el.style.cssText = reparentRecord.originalCssText || '';
+  } catch (_) {}
+
+  runtime.isInternalReparenting = true;
+  try {
+    const { originalParent, originalNextSibling } = reparentRecord;
+    if (originalParent && originalParent.isConnected) {
+      if (originalNextSibling && originalNextSibling.parentNode === originalParent) {
+        originalParent.insertBefore(el, originalNextSibling);
+      } else {
+        originalParent.appendChild(el);
+      }
+    } else if (doc.body) {
+      doc.body.appendChild(el);
+    }
+  } catch (_) {
+    try { doc.body.appendChild(el); } catch (__) {}
+  } finally {
+    drainReparentObserverRecords();
+    runtime.isInternalReparenting = false;
+  }
+
+  if (stageEl) {
+    stageEl.classList.remove('is-native-reparent');
+  }
+  nativeReparentMetaMap.delete(el);
+  item.reparentRecord = null;
+}
+
+export function switchItemDockMode(item, targetMode) {
+  if (!item || !item.el || !item.el.isConnected) return;
+  let effectiveTargetMode = targetMode;
+  if (effectiveTargetMode === 'reparent' && hasFrameworkVdomMarker(item.el)) {
+    // 框架 VDOM 托管节点硬护栏：禁止切换为原生直移，强制回退至镜像代理
+    effectiveTargetMode = 'mirror';
+  }
+  if (effectiveTargetMode === 'reparent') {
+    reparentTrippedSigs.delete(item.sig);
+    reparentFreqMap.delete(item.sig);
+  }
+  state.itemModes[item.sig] = effectiveTargetMode;
+  saveState();
+
+  const wantReparent = shouldUseNativeReparent(item.el, item.sig, item.hostId, item.isIsland, item.autoPreset);
+  if (wantReparent && item.dockMode !== 'reparent') {
+    mountNativeReparent(item);
+  } else if (!wantReparent && item.dockMode === 'reparent') {
+    unmountNativeReparent(item);
+    item.dockMode = 'mirror';
+    parkEl(item.el);
+    renderItemIcon(item);
+  }
+}
+
+
+
+// ==================== ResizeObserver 驱动的展开状态同步（替代高频心跳回流） ====================
+
+const expandedResizePending = new Set();
+let expandedResizeRaf = false;
+
+export function ensureExpandedResizeObserver() {
+  if (runtime.expandedResizeObserver || typeof hostWin.ResizeObserver !== 'function') {
+    return runtime.expandedResizeObserver;
+  }
+  try {
+    runtime.expandedResizeObserver = new hostWin.ResizeObserver((entries) => {
+      if (runtime.isCleanedUp || runtime.isDiagOpen) return;
+      for (const entry of entries) {
+        if (entry?.target) expandedResizePending.add(entry.target);
+      }
+      if (!expandedResizeRaf && expandedResizePending.size > 0) {
+        expandedResizeRaf = true;
+        hostWin.requestAnimationFrame(() => {
+          expandedResizeRaf = false;
+          if (runtime.isCleanedUp || runtime.isDiagOpen) {
+            expandedResizePending.clear();
+            return;
+          }
+          const batch = Array.from(expandedResizePending);
+          expandedResizePending.clear();
+          const now = Date.now();
+          for (const el of batch) {
+            if (!el || !el.isConnected) continue;
+            const sig = el.dataset?.stDockSig;
+            const item = sig ? dockedItems.get(sig) : null;
+            if (item && item.el === el) {
+              syncExpandedStateForItem(item, now);
+            }
+          }
+        });
+      }
+    });
+  } catch (_) {
+    runtime.expandedResizeObserver = null;
+  }
+  return runtime.expandedResizeObserver;
+}
+
+export function observeExpandedState(el) {
+  if (!el || el.nodeType !== 1) return;
+  const ro = ensureExpandedResizeObserver();
+  if (ro) {
+    try { ro.observe(el); } catch (_) {}
+  }
+}
+
+export function unobserveExpandedState(el) {
+  if (!el || !runtime.expandedResizeObserver) return;
+  try { runtime.expandedResizeObserver.unobserve(el); } catch (_) {}
+  expandedResizePending.delete(el);
+}
+
+export function syncExpandedStateForItem(item, now = Date.now()) {
+  if (!item || item.dockMode === 'reparent') return;
+  const { el } = item;
+  if (!el || !el.isConnected || item.isDispatchingClick) return;
+  const expanded = isElementExpandedPanel(el);
+  if (expanded) {
+    item.collapseMissCount = 0;
+    if (!item.expandedOpen) {
+      item.expandedOpen = true;
+      item.expandGraceUntil = now + 900;
+      unparkEl(el);
+    }
+  } else if (item.expandedOpen) {
+    // 保护期内不提前收起，且需连续 2 轮确认才重新停泊，防止插件切换标签/动画瞬间闪烁
+    if (item.expandGraceUntil && now < item.expandGraceUntil) return;
+    item.collapseMissCount = (item.collapseMissCount || 0) + 1;
+    if (item.collapseMissCount >= 2) {
+      item.expandedOpen = false;
+      item.collapseMissCount = 0;
+      parkEl(el);
+    }
+  } else if (!isElParked(el)) {
+    parkEl(el);
+  }
+}
+
+export function syncExpandedStates({ onlyExpanded = false } = {}) {
+  const now = Date.now();
+  for (const item of dockedItems.values()) {
+    if (item.dockMode === 'reparent') continue;
+    if (onlyExpanded && !item.expandedOpen && isElParked(item.el)) continue;
+    syncExpandedStateForItem(item, now);
+  }
+}
+
+
+// ==================== 图标渲染引擎 ====================
+
+export function parsePseudoContent(raw) {
+  if (!raw || raw === 'none' || raw === 'normal' || raw === '""' || raw === "''") return '';
+  return raw.replace(/^["']|["']$/g, '');
+}
+
+export function clonePseudoElement(srcEl, pseudoName) {
+  try {
+    const ps = hostWin.getComputedStyle(srcEl, pseudoName);
+    const text = parsePseudoContent(ps.content);
+    const hasBg = ps.backgroundImage && ps.backgroundImage !== 'none';
+    if (!text && !hasBg) return null;
+
+    const span = doc.createElement('span');
+    if (text) span.textContent = text;
+    span.style.fontFamily = ps.fontFamily;
+    span.style.fontSize = ps.fontSize;
+    span.style.fontWeight = ps.fontWeight;
+    span.style.fontStyle = ps.fontStyle;
+    span.style.color = ps.color;
+    span.style.lineHeight = ps.lineHeight;
+    span.style.visibility = 'visible';
+    span.style.opacity = '1';
+    if (hasBg) {
+      span.style.display = 'inline-block';
+      span.style.width = ps.width !== 'auto' ? ps.width : '100%';
+      span.style.height = ps.height !== 'auto' ? ps.height : '100%';
+      span.style.backgroundImage = ps.backgroundImage;
+      span.style.backgroundSize = ps.backgroundSize;
+      span.style.backgroundPosition = ps.backgroundPosition;
+      span.style.backgroundRepeat = ps.backgroundRepeat;
+    }
+    return span;
+  } catch (_) {
+    return null;
+  }
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ALLOWED_SVG_TAGS = new Set([
+  'svg', 'g', 'path', 'circle', 'ellipse', 'rect', 'line', 'polyline', 'polygon',
+  'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'title', 'desc', 'symbol',
+]);
+const ALLOWED_SVG_ATTRS = new Set([
+  'viewbox', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2',
+  'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points',
+  'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-linecap',
+  'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-opacity',
+  'opacity', 'transform', 'offset', 'stop-color', 'stop-opacity',
+  'gradientunits', 'gradienttransform', 'spreadmethod',
+  'clip-rule', 'clip-path', 'mask', 'id', 'class', 'xmlns', 'preserveaspectratio',
+  'aria-hidden', 'role', 'focusable',
+]);
+const SVG_URL_ATTRS = new Set(['fill', 'stroke', 'clip-path', 'mask']);
+
+function isSafeSvgAttrValue(attrLower, rawVal) {
+  const val = String(rawVal ?? '').trim();
+  if (!val) return true;
+  if (/(?:javascript|vbscript|data)\s*:/i.test(val) || /expression\s*\(/i.test(val)) {
+    return false;
+  }
+  if (SVG_URL_ATTRS.has(attrLower) && /url\s*\(/i.test(val)) {
+    // 仅允许指向内部锚点的 url(#safe-id)，禁止外链或 data URI
+    return /^url\(\s*['"]?#[A-Za-z0-9_.-]+['"]?\s*\)$/i.test(val);
+  }
+  return true;
+}
+
+export function sanitizeSvgNode(srcSvg, budget = { count: 0, max: CLONE_MAX_NODES }) {
+  if (!srcSvg || srcSvg.nodeType !== 1) return null;
+  let sourceRoot = srcSvg;
+
+  // 1. 若宿主已加载 DOMPurify（如 SillyTavern 内置），先做一次严格 SVG 净化
+  try {
+    const dp = hostWin.DOMPurify || window.DOMPurify;
+    if (dp && typeof dp.sanitize === 'function' && srcSvg.tagName?.toUpperCase() === 'SVG') {
+      const purified = dp.sanitize(srcSvg.outerHTML, {
+        USE_PROFILES: { svg: true, svgFilters: false },
+        FORBID_TAGS: [
+          'script', 'foreignObject', 'iframe', 'object', 'embed', 'style',
+          'animate', 'set', 'animateTransform', 'animateMotion', 'handler', 'use', 'a', 'image', 'feImage',
+        ],
+        FORBID_ATTR: ['style', 'href', 'xlink:href'],
+        RETURN_DOM: true,
+      });
+      if (purified && purified.nodeType === 1) {
+        sourceRoot = purified.tagName?.toUpperCase() === 'SVG'
+          ? purified
+          : (purified.querySelector?.('svg') || sourceRoot);
+      }
+    }
+  } catch (_) {}
+
+  // 2. 始终执行严格白名单重建（纵深防御 + 无 DOMPurify 时的独立防线）
+  const rebuild = (node, depth) => {
+    if (!node || node.nodeType !== 1 || depth > 8 || budget.count >= budget.max) return null;
+    const tagLower = String(node.tagName || '').toLowerCase();
+    if (!ALLOWED_SVG_TAGS.has(tagLower)) return null;
+    budget.count += 1;
+
+    const cleanEl = doc.createElementNS(SVG_NS, tagLower);
+    if (node.attributes) {
+      for (const attr of Array.from(node.attributes)) {
+        const attrLower = attr.name.toLowerCase();
+        if (attrLower.startsWith('on') || !ALLOWED_SVG_ATTRS.has(attrLower)) continue;
+        if (!isSafeSvgAttrValue(attrLower, attr.value)) continue;
+        try {
+          cleanEl.setAttribute(attr.name, attr.value);
+        } catch (_) {}
+      }
+    }
+    for (const child of Array.from(node.children || [])) {
+      if (budget.count >= budget.max) break;
+      const cleanChild = rebuild(child, depth + 1);
+      if (cleanChild) cleanEl.appendChild(cleanChild);
+    }
+    return cleanEl;
+  };
+
+  return rebuild(sourceRoot, 0);
+}
+
+export function cloneNodeWithStyles(srcNode, depth = 0, budget = { count: 0, max: CLONE_MAX_NODES }) {
+  if (depth > 5) return null;
+  if (budget.count >= budget.max) return null;
+  if (srcNode.nodeType === 3) {
+    budget.count += 1;
+    return doc.createTextNode(srcNode.textContent || '');
+  }
+  if (srcNode.nodeType !== 1) return null;
+
+  const tag = srcNode.tagName.toUpperCase();
+  if (['SCRIPT', 'STYLE', 'LINK', 'NOSCRIPT', 'TEMPLATE'].includes(tag)) return null;
+
+  const cs = hostWin.getComputedStyle(srcNode);
+  if (cs.display === 'none') return null;
+
+  if (tag === 'VIDEO') {
+    budget.count += 1;
+    try {
+      const poster = srcNode.getAttribute('poster');
+      const img = doc.createElement('img');
+      if (poster) {
+        img.src = poster;
+      } else if (srcNode.videoWidth > 0 && srcNode.videoHeight > 0) {
+        const cv = doc.createElement('canvas');
+        cv.width = Math.min(96, srcNode.videoWidth);
+        cv.height = Math.min(96, srcNode.videoHeight);
+        cv.getContext('2d').drawImage(srcNode, 0, 0, cv.width, cv.height);
+        img.src = cv.toDataURL('image/png');
+      } else {
+        return null;
+      }
+      const r = srcNode.getBoundingClientRect();
+      img.style.width = `${r.width || 44}px`;
+      img.style.height = `${r.height || 44}px`;
+      img.style.objectFit = 'cover';
+      img.style.borderRadius = cs.borderRadius;
+      img.style.display = 'block';
+      return img;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  if (tag === 'CANVAS') {
+    budget.count += 1;
+    try {
+      const img = doc.createElement('img');
+      img.src = srcNode.toDataURL();
+      const r = srcNode.getBoundingClientRect();
+      img.style.width = `${r.width || 36}px`;
+      img.style.height = `${r.height || 36}px`;
+      img.style.objectFit = 'contain';
+      img.style.display = 'block';
+      return img;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  if ((typeof hostWin.SVGElement === 'function' && srcNode instanceof hostWin.SVGElement) || tag === 'SVG') {
+    const svgClone = sanitizeSvgNode(srcNode, budget);
+    if (!svgClone) return null;
+    const r = srcNode.getBoundingClientRect();
+    if (tag === 'SVG') {
+      svgClone.style.width = `${Math.max(14, r.width || 24)}px`;
+      svgClone.style.height = `${Math.max(14, r.height || 24)}px`;
+      svgClone.style.position = 'static';
+      svgClone.style.left = 'auto';
+      svgClone.style.right = 'auto';
+      svgClone.style.top = 'auto';
+      svgClone.style.bottom = 'auto';
+      svgClone.style.color = cs.color;
+      svgClone.style.fill = cs.fill;
+      svgClone.style.stroke = cs.stroke;
+      svgClone.style.display = 'block';
+      svgClone.style.visibility = 'visible';
+      svgClone.style.opacity = '1';
+      svgClone.style.flexShrink = '0';
+    }
+    return svgClone;
+  }
+
+  if (tag === 'IMG') {
+    budget.count += 1;
+    const imgClone = doc.createElement('img');
+    imgClone.src = srcNode.currentSrc || srcNode.src || srcNode.getAttribute('src') || '';
+    imgClone.alt = srcNode.alt || '';
+    const r = srcNode.getBoundingClientRect();
+    imgClone.style.width = r.width > 0 ? `${r.width}px` : (cs.width !== 'auto' ? cs.width : '100%');
+    imgClone.style.height = r.height > 0 ? `${r.height}px` : (cs.height !== 'auto' ? cs.height : '100%');
+    imgClone.style.objectFit = cs.objectFit || 'contain';
+    imgClone.style.borderRadius = cs.borderRadius;
+    imgClone.style.display = 'block';
+    imgClone.style.visibility = 'visible';
+    imgClone.style.opacity = '1';
+    imgClone.draggable = false;
+    return imgClone;
+  }
+
+  budget.count += 1;
+  const clone = doc.createElement(tag === 'I' || tag === 'SPAN' ? tag.toLowerCase() : 'div');
+  const r = srcNode.getBoundingClientRect();
+  const styleProps = [
+    'display', 'alignItems', 'justifyContent', 'flexDirection', 'gap',
+    'backgroundColor', 'backgroundImage', 'backgroundSize', 'backgroundPosition', 'backgroundRepeat',
+    'borderRadius', 'borderTop', 'borderRight', 'borderBottom', 'borderLeft',
+    'color', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'textAlign',
+    'padding', 'boxSizing', 'overflow', 'filter',
+  ];
+  for (const prop of styleProps) {
+    try {
+      const val = cs[prop];
+      if (val && val !== 'none' && val !== 'normal' && val !== 'auto') {
+        clone.style[prop] = val;
+      }
+    } catch (_) {}
+  }
+  clone.style.visibility = 'visible';
+  clone.style.opacity = '1';
+
+  if (depth === 0) {
+    clone.style.position = 'relative';
+    clone.style.width = `${Math.max(24, Math.round(r.width || 42))}px`;
+    clone.style.height = `${Math.max(24, Math.round(r.height || 42))}px`;
+    clone.style.margin = '0';
+    clone.style.display = cs.display === 'inline' ? 'inline-flex' : (cs.display || 'flex');
+    if (!cs.alignItems || cs.alignItems === 'normal') clone.style.alignItems = 'center';
+    if (!cs.justifyContent || cs.justifyContent === 'normal') clone.style.justifyContent = 'center';
+  } else {
+    if (cs.position === 'absolute') {
+      clone.style.position = 'absolute';
+      clone.style.top = cs.top;
+      clone.style.left = cs.left;
+      clone.style.right = cs.right;
+      clone.style.bottom = cs.bottom;
+    }
+    if (r.width > 0 && r.height > 0 && (cs.backgroundImage !== 'none' || cs.backgroundColor !== 'rgba(0, 0, 0, 0)' || cs.position === 'absolute')) {
+      clone.style.width = `${Math.round(r.width)}px`;
+      clone.style.height = `${Math.round(r.height)}px`;
+    }
+  }
+
+  if (budget.count < budget.max) {
+    const beforeEl = clonePseudoElement(srcNode, '::before');
+    if (beforeEl) {
+      budget.count += 1;
+      clone.appendChild(beforeEl);
+    }
+  }
+  for (const child of srcNode.childNodes) {
+    if (budget.count >= budget.max) break;
+    const childClone = cloneNodeWithStyles(child, depth + 1, budget);
+    if (childClone) clone.appendChild(childClone);
+  }
+  if (budget.count < budget.max) {
+    const afterEl = clonePseudoElement(srcNode, '::after');
+    if (afterEl) {
+      budget.count += 1;
+      clone.appendChild(afterEl);
+    }
+  }
+
+  return clone;
+}
+
+export function extractAlbumCoverUrl(el) {
+  try {
+    const img = el.querySelector('img');
+    const candidate = img && (img.currentSrc || img.src);
+    if (candidate && isSafeImageUrl(candidate)) return candidate;
+  } catch (_) {}
+  return '';
+}
+
+export function renderItemIcon(item) {
+  const { sig, el, stageEl, isIsland, autoPreset } = item;
+  if (!stageEl) return;
+
+  const custom = state.customIcons[sig];
+  const shape = custom?.shape || 'rounded';
+  stageEl.dataset.shape = shape;
+
+  // 若当前处于原生直移模式，且用户未设置自定义图片/预设覆盖，保留真节点不被 innerHTML 清空
+  const wantsCustomOverlay =
+    (custom && (custom.type === 'image' || custom.type === 'preset')) ||
+    (isIsland && autoPreset && PRESET_ICONS[autoPreset] && (!custom || custom.type !== 'native'));
+  if (item.dockMode === 'reparent') {
+    if (wantsCustomOverlay) {
+      unmountNativeReparent(item);
+      item.dockMode = 'mirror';
+      if (el && el.isConnected) parkEl(el);
+    } else {
+      if (el && el.isConnected && !stageEl.contains(el)) {
+        mountNativeReparent(item);
+      }
+      return;
+    }
+  }
+
+  stageEl.innerHTML = '';
+
+  const customImgUrl = resolveItemCustomIconUrl(sig, custom);
+  if (custom && custom.type === 'image' && customImgUrl) {
+    const img = doc.createElement('img');
+    img.className = 'st-dock-custom-img';
+    img.src = customImgUrl;
+    img.alt = '';
+    img.draggable = false;
+    stageEl.appendChild(img);
+    return;
+  }
+
+  const presetKey =
+    custom && custom.type === 'preset' && PRESET_ICONS[custom.preset]
+      ? custom.preset
+      : (isIsland && autoPreset && PRESET_ICONS[autoPreset] ? autoPreset : null);
+
+  if (presetKey && (!custom || custom.type !== 'native')) {
+    const coverUrl = presetKey === 'music' && el && el.isConnected ? extractAlbumCoverUrl(el) : '';
+    stageEl.innerHTML = PRESET_ICONS[presetKey].render(coverUrl);
+    return;
+  }
+
+  if (el && el.isConnected && isCandidateVisible(el)) {
+    let mirror = null;
+    let origW = 44;
+    let origH = 44;
+    try {
+      const rect = el.getBoundingClientRect();
+      origW = Math.max(20, rect.width || 44);
+      origH = Math.max(20, rect.height || 44);
+      // 兼容贴边半隐后按钮变窄但内部 SVG 仍为完整尺寸的情况（如 Living Japan）
+      const innerSvg = el.querySelector?.('svg');
+      if (innerSvg) {
+        const sr = innerSvg.getBoundingClientRect();
+        if (sr.width > origW && sr.width <= 120) origW = sr.width;
+        if (sr.height > origH && sr.height <= 120) origH = sr.height;
+      }
+      mirror = cloneNodeWithStyles(el, 0);
+    } catch (_) {
+      mirror = null;
+    }
+
+    if (mirror) {
+      const maxBox = 44;
+      const scale = Math.min(maxBox / origW, maxBox / origH, 1);
+      const wrap = doc.createElement('div');
+      wrap.className = 'st-dock-mirror-wrap';
+      wrap.style.width = `${origW}px`;
+      wrap.style.height = `${origH}px`;
+      wrap.style.setProperty('--mirror-base-scale', scale.toFixed(3));
+      wrap.appendChild(mirror);
+      stageEl.appendChild(wrap);
+      return;
+    }
+  }
+
+  // 若元素当前临时隐藏（如面板正打开），保留已有渲染内容避免闪烁成单字
+  if (stageEl.childNodes.length === 0) {
+    const fallback = doc.createElement('div');
+    fallback.className = 'st-dock-fallback-icon';
+    fallback.textContent = (inferElementLabel(el, sig, autoPreset) || '浮').slice(0, 1);
+    stageEl.appendChild(fallback);
+  }
+}
+
+export function resolveClickTarget(el) {
+  if (!el) return el;
+  let selfPointerNone = false;
+  // 若元素处于收纳盒停泊态（由收纳盒施加的 pointer-events: none），绝不能因此错误跳转到父容器！
+  if (!isElParked(el)) {
+    try {
+      const cs = hostWin.getComputedStyle(el);
+      selfPointerNone = Boolean(cs && cs.pointerEvents === 'none');
+    } catch (_) {}
+  }
+  if (!selfPointerNone && (el.tagName === 'BUTTON' || el.tagName === 'A')) return el;
+  // 若容器自身可交互且已绑定显式点击回调或框架事件属性，直接触发容器本身，避免误点内部关闭/辅助小按钮
+  if (!selfPointerNone && (typeof el.onclick === 'function' || hasFrameworkClickProps(el))) return el;
+
+  const isSecondaryBtn = (cand, elArea) => {
+    try {
+      const r = cand.getBoundingClientRect();
+      const area = r.width * r.height;
+      const hint = `${cand.id || ''} ${typeof cand.className === 'string' ? cand.className : ''} ${cand.getAttribute?.('aria-label') || ''} ${cand.title || ''} ${(cand.textContent || '').trim()}`;
+      return elArea > 0 && area / elArea < 0.45 && /(close|dismiss|hide|mute|remove|del|×|✕|✖)/i.test(hint);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  let elArea = 1;
+  try {
+    const er = el.getBoundingClientRect();
+    elArea = Math.max(1, er.width * er.height);
+  } catch (_) {}
+
+  const innerBtn = el.querySelector?.('button:not([disabled]), a[href], [role="button"]');
+  if (innerBtn && isCandidateVisible(innerBtn) && !isSecondaryBtn(innerBtn, elArea)) {
+    return innerBtn;
+  }
+
+  // 兼容 DIV/SPAN 外壳型悬浮球（如 div#om-fab-main 内嵌 div#om-fab-main-btn）：下钻查找真实可点击子元素
+  try {
+    const descendants = el.querySelectorAll ? Array.from(el.querySelectorAll('*')).slice(0, 24) : [];
+    let bestCand = null;
+    let bestScore = -1;
+    for (const child of descendants) {
+      if (!child || child.nodeType !== 1 || !isCandidateVisible(child)) continue;
+      if (isSecondaryBtn(child, elArea)) continue;
+      const ccs = hostWin.getComputedStyle(child);
+      if (!ccs || ccs.pointerEvents === 'none') continue;
+      let score = 0;
+      if (typeof child.onclick === 'function' || hasFrameworkClickProps(child)) score += 6;
+      const idCls = `${child.id || ''} ${typeof child.className === 'string' ? child.className : ''}`;
+      if (/(?:^|[-_])(btn|button|fab|trigger|toggle|open|handle|orb)(?:$|[-_])/i.test(idCls)) score += 4;
+      if (ccs.cursor === 'pointer') score += 3;
+      if (selfPointerNone) score += 2;
+      if (score > bestScore && score >= 3) {
+        bestScore = score;
+        bestCand = child;
+      }
+    }
+    if (bestCand) return bestCand;
+  } catch (_) {}
+
+  if (selfPointerNone && el.parentElement && el.parentElement !== doc.body) {
+    try {
+      const pcs = hostWin.getComputedStyle(el.parentElement);
+      if (pcs && pcs.pointerEvents !== 'none') return el.parentElement;
+    } catch (_) {}
+  }
+  return el;
+}
+
+export function createTouchObj(target, cx, cy) {
+  try {
+    if (typeof hostWin.Touch === 'function') {
+      return new hostWin.Touch({
+        identifier: Date.now() % 10000,
+        target,
+        clientX: cx,
+        clientY: cy,
+        screenX: cx,
+        screenY: cy,
+        pageX: cx + (hostWin.scrollX || 0),
+        pageY: cy + (hostWin.scrollY || 0),
+        radiusX: 4,
+        radiusY: 4,
+        force: 1,
+      });
+    }
+  } catch (_) {}
+  return null;
+}
+
+// 仅针对脚本管理器 / Avatar Studio 等带 tmDock 贴边唤醒机制的悬浮球，绝不误伤小手机脚本
+export function snapshotEdgeSleepState(el) {
+  const tmDock = el.dataset?.tmDock || '';
+  return {
+    isEdgeSleeping: Boolean(tmDock),
+    sig: tmDock,
+  };
+}
+
+export function hasFrameworkClickProps(node) {
+  if (!node) return false;
+  try {
+    const keys = Object.keys(node);
+    if (keys.some((k) => k.startsWith('__reactProps$') || k.startsWith('__reactEventHandlers$') || k.startsWith('__vue') || k === '_vei' || k.startsWith('__svelte'))) {
+      return true;
+    }
+  } catch (_) {}
+  return node.tagName === 'BUTTON' || node.tagName === 'A' || node.getAttribute?.('role') === 'button' || typeof node.onclick === 'function';
+}
+
+export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType = '') {
+  const resolvedType = pointerType || lastUserPointerType || (isPrimaryTouchDevice() ? 'touch' : 'mouse');
+  const isTouchInput = resolvedType === 'touch';
+  const pType = isTouchInput ? 'touch' : (resolvedType === 'pen' ? 'pen' : 'mouse');
+  const baseOpts = { bubbles: true, cancelable: true, composed: true, view: hostWin, clientX: cx, clientY: cy, button: 0, detail: 1 };
+  const dispatched = [];
+  const checkEl = ownerEl || target;
+  const beforeExpanded = checkEl ? isElementExpandedPanel(checkEl) : false;
+  const beforeBodyChildCount = doc.body ? doc.body.children.length : 0;
+
+  let pointerHandled = false;
+  if (typeof hostWin.PointerEvent === 'function') {
+    try {
+      const pd = new hostWin.PointerEvent('pointerdown', {
+        ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 1,
+      });
+      target.dispatchEvent(pd);
+      dispatched.push('pointerdown');
+    } catch (_) {}
+  }
+
+  let touchHandled = false;
+  let touchTriggeredChange = false;
+  if (isTouchInput) {
+    const touch = createTouchObj(target, cx, cy);
+    if (touch && typeof hostWin.TouchEvent === 'function') {
+      try {
+        target.dispatchEvent(new hostWin.TouchEvent('touchstart', {
+          bubbles: true, cancelable: true, composed: true,
+          touches: [touch], targetTouches: [touch], changedTouches: [touch],
+        }));
+        dispatched.push('touchstart');
+        const endEv = new hostWin.TouchEvent('touchend', {
+          bubbles: true, cancelable: true, composed: true,
+          touches: [], targetTouches: [], changedTouches: [touch],
+        });
+        const notPrevented = target.dispatchEvent(endEv);
+        dispatched.push('touchend');
+        if (!notPrevented || endEv.defaultPrevented) {
+          touchHandled = true;
+        }
+        const afterBodyChildCount = doc.body ? doc.body.children.length : 0;
+        const afterExpanded = checkEl ? isElementExpandedPanel(checkEl) : false;
+        if (afterBodyChildCount !== beforeBodyChildCount || afterExpanded !== beforeExpanded) {
+          touchTriggeredChange = true;
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (typeof hostWin.PointerEvent === 'function') {
+    try {
+      const pu = new hostWin.PointerEvent('pointerup', {
+        ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 0,
+      });
+      const notPrevented = target.dispatchEvent(pu);
+      dispatched.push('pointerup');
+      if (!notPrevented || pu.defaultPrevented) pointerHandled = true;
+    } catch (_) {}
+  }
+
+  // 防止移动端 touchend 已触发展开/挂载弹窗后，紧接着派发 click 导致「打开瞬间又关闭」（双击反转）
+  let clickPrevented = false;
+  if (!touchTriggeredChange && (!touchHandled || hasFrameworkClickProps(target))) {
+    try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); dispatched.push('mousedown'); } catch (_) {}
+    try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); dispatched.push('mouseup'); } catch (_) {}
+    try {
+      const clickEv = new hostWin.MouseEvent('click', baseOpts);
+      const ok = target.dispatchEvent(clickEv);
+      dispatched.push('click');
+      if (!ok || clickEv.defaultPrevented) clickPrevented = true;
+    } catch (_) {
+      if (typeof target.click === 'function') {
+        target.click();
+        dispatched.push('el.click()');
+      }
+    }
+  }
+  return { clickPrevented, dispatched, touchHandled, touchTriggeredChange, pointerHandled };
+}
+
+export function unlockPointerForDispatch(el) {
+  const prevPe = savedInlineClipMap.get(el);
+  try {
+    // 关键修复：必须同时移除 .st-dock-parked 与 data-st-dock-parked="1"，否则属性选择器 [data-st-dock-parked="1"] 仍会强制 pointer-events: none !important
+    el.classList.remove('st-dock-parked');
+    el.removeAttribute('data-st-dock-parked');
+    if (prevPe && prevPe.pe) {
+      el.style.setProperty('pointer-events', prevPe.pe, prevPe.pePrio);
+    } else {
+      el.style.removeProperty('pointer-events');
+    }
+    // 派发期间仅靠内联 clip-path 保持视觉隐身防闪烁，同时让 pointer-events 100% 恢复正常
+    el.style.setProperty('clip-path', 'inset(100%)', 'important');
+    el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+  } catch (_) {}
+}
+
+export function triggerOriginalElement(item, pointerType = '') {
+  const el = item?.el;
+  if (!el || !el.isConnected) return;
+
+  let needSecondTap = false;
+  let target = el;
+  let cx = 20;
+  let cy = 20;
+  const errCountBefore = diagRuntimeErrors.length;
+  const expandedBefore = isElementExpandedPanel(el);
+  let dispatchMeta = null;
+
+  item.isDispatchingClick = true;
+  unlockPointerForDispatch(el);
+
+  try {
+    const beforeSleep = snapshotEdgeSleepState(el);
+    target = resolveClickTarget(el);
+    const rect = target.getBoundingClientRect();
+    cx = rect.left + rect.width / 2 || 20;
+    cy = rect.top + rect.height * 0.55 || 20;
+
+    // 若是视频/Canvas 像素级点击检测型悬浮小人（如 st-chatu8 视频模式），自动定位画布上的非透明像素坐标
+    const hitCanvas = target.querySelector?.('canvas');
+    if (hitCanvas && hitCanvas.width > 0 && hitCanvas.height > 0) {
+      try {
+        const ctx = hitCanvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          const cr = hitCanvas.getBoundingClientRect();
+          const cw = hitCanvas.width;
+          const ch = hitCanvas.height;
+          const samples = [
+            [0.5, 0.55], [0.5, 0.45], [0.5, 0.65], [0.5, 0.35],
+            [0.4, 0.55], [0.6, 0.55], [0.5, 0.75], [0.5, 0.25],
+          ];
+          for (const [rx, ry] of samples) {
+            const px = Math.min(cw - 1, Math.max(0, Math.floor(cw * rx)));
+            const py = Math.min(ch - 1, Math.max(0, Math.floor(ch * ry)));
+            const alpha = ctx.getImageData(px, py, 1, 1).data[3];
+            if (alpha > 20) {
+              cx = cr.left + cr.width * rx;
+              cy = cr.top + cr.height * ry;
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    dispatchMeta = dispatchTapSequence(target, cx, cy, el, pointerType);
+
+    if (beforeSleep.isEdgeSleeping && dispatchMeta.clickPrevented) {
+      const afterSleep = snapshotEdgeSleepState(el);
+      if (afterSleep.sig !== beforeSleep.sig) {
+        needSecondTap = true;
+      }
+    }
+  } catch (err) {
+    recordDiagError('ERR_TRIGGER_DISPATCH', 'triggerOriginalElement', `触发悬浮窗 ${item.sig} 失败`, err, { sig: item.sig });
+  } finally {
+    const checkPark = () => {
+      if (isCleanedUp || !el.isConnected) return;
+      if (isElementExpandedPanel(el)) {
+        item.expandedOpen = true;
+        item.collapseMissCount = 0;
+        item.expandGraceUntil = Date.now() + 900;
+        unparkEl(el);
+      } else if (!item.expandedOpen) {
+        parkEl(el);
+      }
+    };
+
+    const finishParking = () => {
+      item.isDispatchingClick = false;
+      if (isElementExpandedPanel(el)) {
+        item.expandedOpen = true;
+        item.collapseMissCount = 0;
+        item.expandGraceUntil = Date.now() + 900;
+        unparkEl(el);
+      } else {
+        parkEl(el);
+      }
+      setManagedTimeout(checkPark, 80);
+      setManagedTimeout(checkPark, 260);
+      setManagedTimeout(checkPark, 560);
+    };
+
+    item.lastTriggerTrace = {
+      time: new Date().toISOString(),
+      mode: item.dockMode,
+      targetTag: target?.tagName || '',
+      targetId: target?.id || '',
+      coords: [Math.round(cx), Math.round(cy)],
+      dispatched: dispatchMeta?.dispatched || [],
+      needSecondTap,
+      expandedBefore,
+      expandedAfter: isElementExpandedPanel(el),
+      newRuntimeErrors: diagRuntimeErrors.length - errCountBefore,
+    };
+
+    if (needSecondTap) {
+      // 二次唤醒点击期间同样保持 isDispatchingClick 与 pointer-events 解锁状态
+      setManagedTimeout(() => {
+        if (!isCleanedUp && el.isConnected) {
+          try {
+            unlockPointerForDispatch(el);
+            dispatchTapSequence(target, cx, cy, el, pointerType);
+          } catch (err) {
+            recordDiagError('ERR_TRIGGER_SECOND_TAP', 'triggerOriginalElement', `二次唤醒 ${item.sig} 失败`, err, { sig: item.sig });
+          }
+        }
+        finishParking();
+      }, 30);
+    } else {
+      finishParking();
+    }
+  }
+}
+
+export function compressImageFile(file, maxSize = 128) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = reject;
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = reject;
+      img.onload = () => {
+        const canvas = doc.createElement('canvas');
+        const ratio = Math.min(maxSize / img.width, maxSize / img.height, 1);
+        const w = Math.max(1, Math.round(img.width * ratio));
+        const h = Math.max(1, Math.round(img.height * ratio));
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        try {
+          const webp = canvas.toDataURL('image/webp', 0.86);
+          resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/png'));
+        } catch (_) {
+          resolve(canvas.toDataURL('image/png'));
+        }
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+
+export function flushDirtyIcons() {
+  for (const item of dockedItems.values()) {
+    if (item.iconDirty && isDockedElementAlive(item.el)) {
+      item.iconDirty = false;
+      if (isCandidateVisible(item.el)) {
+        renderItemIcon(item);
+      }
+    }
+  }
+}
+
+
+export function dockElement(el, forceManual = false, meta = {}) {
+  if (!el || el.nodeType !== 1) return false;
+  el = promoteToClickableFloatingOwner(el);
+  // 若目标是含内嵌面板的复合外层 DIV（如 div#living-japan-floating-control），自动下钻至内部显式触发按钮（如 button#living-japan-open）
+  if (!forceManual && el.tagName === 'DIV' && hasEmbeddedPopupOrPanel(el)) {
+    try {
+      const innerTrigger = el.querySelector('button[id*="open" i], button[id*="fab" i], button[id*="toggle" i]');
+      if (innerTrigger && isCandidateVisible(innerTrigger) && !isHardForbiddenZone(innerTrigger)) {
+        el = innerTrigger;
+        if (meta && meta.preferredSig) {
+          meta = { ...meta, preferredSig: '' };
+        }
+      }
+    } catch (_) {}
+  }
+  if (isForbiddenZone(el)) return false;
+  if (!forceManual && isExcludedElement(el)) return false;
+  if (isElParked(el)) return false;
+  // 防止重复收纳已收纳元素的子节点；若新目标是已收纳内层图标的真正父按钮，则先释放内层图标再收纳父按钮
+  for (const [existingSig, existingItem] of dockedItems.entries()) {
+    const exEl = existingItem?.el;
+    if (!exEl || exEl === el) continue;
+    if (exEl.contains && exEl.contains(el)) return false;
+    if (el.contains && el.contains(exEl)) {
+      undockElement(existingSig, false);
+    }
+  }
+
+  const hostId = meta.hostId || '';
+  const sig = (meta.fromRestore && meta.preferredSig && !dockedItems.has(meta.preferredSig))
+    ? meta.preferredSig
+    : getElementSignature(el, hostId);
+  if (!sig) return false;
+  if (!forceManual && state.ignored.includes(sig)) return false;
+
+  // 若目标脚本定时重建了同签名悬浮球，按当前兼容模式正确接管（修复原生直移节点重建后状态撕裂）
+  if (dockedItems.has(sig)) {
+    const prev = dockedItems.get(sig);
+    if (prev.el === el) {
+      if (prev.dockMode === 'reparent') {
+        if (prev.stageEl && !prev.stageEl.contains(el)) {
+          mountNativeReparent(prev);
+        }
+      } else if (!prev.expandedOpen && !isElementExpandedPanel(el)) {
+        parkEl(el);
+      }
+      return false;
+    }
+    if (prev.dockMode === 'reparent') {
+      // 关键修复：绝不调用 unmountNativeReparent 把旧节点放回 document.body，否则会触发 bodyObserver 无限乒乓死循环卡死页面！
+      const oldEl = prev.el;
+      if (oldEl) {
+        removeDragNeutralizer(oldEl);
+        removeStyleProxyLock(oldEl);
+        nativeReparentMetaMap.delete(oldEl);
+        try { oldEl.removeAttribute('data-st-dock-reparented'); } catch (_) {}
+        try { delete oldEl.dataset.stDockSig; } catch (_) {}
+      }
+      prev.reparentRecord = null;
+      prev.el = el;
+      prev.expandedOpen = false;
+      el.dataset.stDockSig = sig;
+      mountNativeReparent(prev);
+    } else {
+      prev.el = el;
+      prev.expandedOpen = false;
+      el.dataset.stDockSig = sig;
+      parkEl(el);
+      if (isOpen) renderItemIcon(prev);
+      else prev.iconDirty = true;
+    }
+    return true;
+  }
+
+  releasedElements.delete(sig);
+
+  if (forceManual) {
+    state.ignored = state.ignored.filter((s) => s !== sig);
+    if (!state.manualSelectors.includes(sig)) {
+      state.manualSelectors.push(sig);
+    }
+    saveState();
+  }
+
+  const rect = el.getBoundingClientRect();
+  const isIsland =
+    typeof meta.isIsland === 'boolean'
+      ? meta.isIsland
+      : (rect.width >= 115 && rect.height <= 86 && rect.width / Math.max(1, rect.height) >= 1.75);
+  const autoPreset = detectFunctionalPreset(el, hostId);
+  const sourceType = state.itemSources[sig] || meta.forceSourceType || detectSourceCategory(el, hostId);
+  const label = inferElementLabel(el, sig, autoPreset);
+
+  const slotEl = doc.createElement('div');
+  slotEl.className = 'st-dock-slot';
+  slotEl.dataset.sig = sig;
+  slotEl.title = label;
+
+  const stageEl = doc.createElement('div');
+  stageEl.className = 'st-dock-slot-stage';
+
+  const labelEl = doc.createElement('div');
+  labelEl.className = 'st-dock-slot-label';
+  labelEl.textContent = label;
+  labelEl.title = label;
+
+  const editBtn = doc.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'st-dock-slot-badge-btn st-dock-edit-btn';
+  editBtn.title = '自定义图标与文件夹';
+  editBtn.textContent = '✎';
+  editBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    editingSig = sig;
+    switchSubView('item-editor');
+  });
+
+  const releaseBtn = doc.createElement('button');
+  releaseBtn.type = 'button';
+  releaseBtn.className = 'st-dock-slot-badge-btn st-dock-release-btn';
+  releaseBtn.title = '移出并恢复原悬浮窗';
+  releaseBtn.textContent = '×';
+  releaseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    undockElement(sig, true);
+  });
+
+  slotEl.appendChild(stageEl);
+  slotEl.appendChild(labelEl);
+  slotEl.appendChild(editBtn);
+  slotEl.appendChild(releaseBtn);
+
+  const useReparent = shouldUseNativeReparent(el, sig, hostId, isIsland, autoPreset);
+  const item = {
+    sig, el, slotEl, stageEl, labelEl, isIsland, autoPreset, sourceType, hostId,
+    expandedOpen: false,
+    dockMode: useReparent ? 'reparent' : 'mirror',
+    reparentRecord: null,
+    iconDirty: !useReparent && !isOpen,
+  };
+
+  el.dataset.stDockSig = sig;
+  if (useReparent) {
+    mountNativeReparent(item);
+  } else {
+    if (isOpen) {
+      renderItemIcon(item);
+      item.iconDirty = false;
+    }
+    el.querySelectorAll('img').forEach((img) => {
+      if (!img.complete) {
+        img.addEventListener('load', () => {
+          if (dockedItems.has(sig) && item.dockMode === 'mirror') renderItemIcon(item);
+        }, { once: true });
+      }
+    });
+    parkEl(el);
+  }
+
+  slotEl.addEventListener('click', (e) => {
+    if (isSortMode) return;
+    if (e.target.closest('.st-dock-slot-badge-btn')) return;
+
+    if (!isDockedElementAlive(item.el)) {
+      undockElement(sig, false);
+      return;
+    }
+
+    // 原生直移模式：点击落在真实悬浮球内部时，100% 放行原生 isTrusted 冒泡至 document/body（兼容 $(document).on 事件委托插件）
+    if (item.dockMode === 'reparent') {
+      const hitNative = e.target === item.el || (item.el.contains && item.el.contains(e.target));
+      const errBefore = diagRuntimeErrors.length;
+      if (!hitNative) {
+        e.stopPropagation();
+        e.preventDefault();
+        try {
+          const t = resolveClickTarget(item.el);
+          const r = t.getBoundingClientRect();
+          dispatchTapSequence(t, r.left + r.width / 2 || 20, r.top + r.height / 2 || 20, item.el, e.pointerType || lastUserPointerType);
+        } catch (err) {
+          recordDiagError('ERR_REPARENT_FALLBACK_CLICK', 'slotEl.click', `直移槽位补发点击失败: ${sig}`, err, { sig });
+        }
+      }
+      item.lastTriggerTrace = {
+        time: new Date().toISOString(),
+        mode: 'reparent',
+        hitNative,
+        targetTag: item.el?.tagName || '',
+        targetId: item.el?.id || '',
+        newRuntimeErrors: diagRuntimeErrors.length - errBefore,
+      };
+      // 若原生直移节点点击后在自身内部展开成了大面板，自动切换为镜像代理并放行原位显示，避免被 46px 槽位/收起面板裁切
+      setManagedTimeout(() => {
+        if (isCleanedUp || !item.el || !item.el.isConnected || item.dockMode !== 'reparent') return;
+        if (isElementExpandedPanel(item.el)) {
+          switchItemDockMode(item, 'mirror');
+          item.expandedOpen = true;
+          item.collapseMissCount = 0;
+          item.expandGraceUntil = Date.now() + 900;
+          unparkEl(item.el);
+        }
+      }, 120);
+      if (state.autoCollapse) {
+        hostWin.setTimeout(() => { if (!isCleanedUp) setPanelOpen(false); }, 20);
+      }
+      return;
+    }
+
+    e.stopPropagation();
+    e.preventDefault();
+    if (typeof e.stopImmediatePropagation === 'function') {
+      e.stopImmediatePropagation();
+    }
+    if (state.autoCollapse) {
+      setPanelOpen(false);
+    }
+    triggerOriginalElement(item, e.pointerType || lastUserPointerType);
+  });
+
+  dockedItems.set(sig, item);
+
+  // 记录四维指纹，确保「收纳一次永久记住」
+  const fp = buildBallFingerprint(el, sig, hostId, sourceType);
+  if (fp) {
+    state.savedBalls[sig] = fp;
+  }
+
+  if (!state.order.includes(sig)) {
+    state.order.push(sig);
+  }
+  if (!isBatchDocking) saveState();
+
+  insertSlotByOrder(slotEl, sig);
+  if (!isBatchDocking) updateCounts();
+  return true;
+}
+
+export function undockElement(sig, addToIgnore = false) {
+  const item = dockedItems.get(sig);
+  if (!item) return;
+
+  const { el, slotEl } = item;
+  if (el) {
+    const sObs = elementStyleObservers.get(el);
+    if (sObs) { try { sObs.disconnect(); } catch (_) {} elementStyleObservers.delete(el); }
+    unobserveExpandedState(el);
+  }
+  if (item.dockMode === 'reparent' && item.reparentRecord) {
+    unmountNativeReparent(item);
+  }
+  if (el && el.isConnected) {
+    if (isElParked(el)) unparkEl(el);
+    delete el.dataset.stDockSig;
+  }
+
+  slotEl.remove();
+  dockedItems.delete(sig);
+  pruneContainerObservers();
+
+  if (addToIgnore) {
+    if (!state.ignored.includes(sig)) state.ignored.push(sig);
+    if (el && el.isConnected) {
+      releasedElements.set(sig, el);
+    }
+    state.manualSelectors = state.manualSelectors.filter((s) => s !== sig);
+    state.order = state.order.filter((s) => s !== sig);
+    if (state.savedBalls && state.savedBalls[sig]) delete state.savedBalls[sig];
+    saveState();
+    updatePreHideStyles();
+  }
+  updateCounts();
+}
+
+export function reconcileReleasedElements() {
+  let changed = false;
+  for (const [sig, el] of Array.from(releasedElements.entries())) {
+    if (!el || !el.isConnected) {
+      releasedElements.delete(sig);
+      if (state.ignored.includes(sig)) {
+        state.ignored = state.ignored.filter((s) => s !== sig);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    saveState();
+    updateReleasedBar();
+  }
+}
+
+export function reclaimAllReleased() {
+  if (state.ignored.length === 0) return;
+  state.ignored = [];
+  releasedElements.clear();
+  saveState();
+  updateReleasedBar();
+  scanFloatingElements();
+  refreshAllIcons();
+}
+
+export function pruneDeadItems() {
+  let changed = false;
+  for (const [sig, item] of Array.from(dockedItems.entries())) {
+    if (!isDockedElementAlive(item.el)) {
+      undockElement(sig, false);
+      changed = true;
+    }
+  }
+  if (changed) {
+    pruneContainerObservers();
+    updateCounts();
+  }
+}
+
+export function refreshAllIcons() {
+  for (const item of dockedItems.values()) {
+    if (isDockedElementAlive(item.el) && isCandidateVisible(item.el)) {
+      renderItemIcon(item);
+    }
+  }
+}
+
+
+export function clearStaleParkedMarkers() {
+  try {
+    doc.querySelectorAll('.st-dock-parked, [data-st-dock-parked]').forEach((n) => unparkEl(n));
+    const topNodes = [
+      ...Array.from(doc.body?.children || []),
+      ...Array.from(doc.documentElement?.children || []),
+    ];
+    for (const n of topNodes) {
+      if (n && n.shadowRoot) {
+        n.shadowRoot.querySelectorAll('.st-dock-parked, [data-st-dock-parked]').forEach((sn) => unparkEl(sn));
+      }
+    }
+  } catch (_) {}
+}

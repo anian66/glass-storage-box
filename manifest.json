@@ -5,12 +5,22 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.2.3",
+  "version": "2.3.0",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "68d27395d11a07cfdbd6bb6e37754d3a40a50c733cba45c50246235ee1347165",
+  "sha256": "d01123851d395ba0c4e4222351092722a02f72b4e8988ccec5b7e476938b3787",
   "changelog": [
+    {
+      "version": "2.3.0",
+      "date": "2026-12-10",
+      "items": [
+        "【ES Modules 架构拆分】将单文件 8,143 行 IIFE 拆分为 modules/state.js、modules/scanner.js、modules/dockEngine.js、modules/ui.js、modules/diagnostics.js 与入口 st_floating_dock.js，原生适配 SillyTavern 模块化加载。",
+        "【止血防卡死】修复 cleanup() 漏删拖拽排序监听器；为 hasPendingRememberedBalls() 增加 60s 启动超时退出；清理 containerObservers 与 extraObservers 内存泄漏；为 cloneNodeWithStyles() 增加 120 总节点上限。",
+        "【根治跨插件冲突】移除 installStyleProxyLock() 对 el.style 的 Object.defineProperty 劫持改用高优先级 CSS 级联规则；将 hasFrameworkVdomMarker() 设为不可被用户模式绕过的硬护栏；以 ResizeObserver + 5s 低频兜底替代 1.2s 高频心跳回流。",
+        "【安全与隐私收口】诊断错误捕获与导出增加来源过滤及敏感凭据/路径脱敏；使用 DOMPurify + 严格标签/属性白名单加固 SVG 克隆；启动自动外联更新检查改为纯手动触发。"
+      ]
+    },
     {
       "version": "2.2.3",
       "date": "2026-12-10",
