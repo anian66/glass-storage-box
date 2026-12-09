@@ -5,12 +5,19 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "8e45595c438e4cf793b6f4cf92f173f150d09476bac7f0faf42ab8733aaf2e26",
   "changelog": [
+    {
+      "version": "2.1.2",
+      "date": "2026-12-10",
+      "items": [
+        "【修复父子重复指纹恢复顺序导致误收外层面板容器】restoreRememberedBalls() 先收集本轮命中的所有候选节点，若多个已记住指纹互为父子包含关系（如 div#living-japan-floating-control 包含 button#living-japan-open），优先收纳更精准的内层触发按钮并跳过外层复合面板容器，彻底避免整块面板文本被误收与 INFO_MULTI_INTERACTIVE_CHILDREN 告警。"
+      ]
+    },
     {
       "version": "2.1.1",
       "date": "2026-12-10",
