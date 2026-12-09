@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.8 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.0.9 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,18 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.8';
+  const SCRIPT_VERSION = '2.0.9';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.9',
+      date: '2026-12-10',
+      items: [
+        '【彻底根治整页卡死（致命死循环修复）】修复 v2.0.5~2.0.8 中脚本重建同签名原生直移节点时，unmountNativeReparent 把旧节点放回 document.body 触发 bodyObserver -> tryImmediateRebind -> dockElement 无限互相弹跳（乒乓死循环）导致整个浏览器标签页彻底卡死的致命 Bug；同时为原生直移挂载/卸载加入 isInternalReparenting 重入锁。',
+        '【修复灵动岛/横条悬浮窗被误判为已展开】还原 isExpandedDimensions 仅在常规大面板（>180×120）或非灵动岛悬浮球展开为长条菜单时才判定展开，防止横条灵动岛反复自动解除隐藏。',
+      ],
+    },
     {
       version: '2.0.8',
       date: '2026-12-10',
@@ -1285,6 +1293,7 @@
   const dragNeutralizerMap = new WeakMap();
   const nativeReparentMetaMap = new WeakMap();
   let uiAbortController = null;
+  let isInternalReparenting = false;
 
   function withStyleProxyBypass(el, fn) {
     styleProxyBypass.add(el);
@@ -1568,8 +1577,13 @@
     wrap.style.height = `${origH}px`;
     wrap.style.setProperty('--native-base-scale', scale.toFixed(3));
 
-    wrap.appendChild(el);
-    stageEl.appendChild(wrap);
+    isInternalReparenting = true;
+    try {
+      wrap.appendChild(el);
+      stageEl.appendChild(wrap);
+    } finally {
+      isInternalReparenting = false;
+    }
 
     el.setAttribute('data-st-dock-reparented', '1');
     withStyleProxyBypass(el, () => {
@@ -1604,6 +1618,7 @@
       if (el.style) el.style.cssText = reparentRecord.originalCssText || '';
     } catch (_) {}
 
+    isInternalReparenting = true;
     try {
       const { originalParent, originalNextSibling } = reparentRecord;
       if (originalParent && originalParent.isConnected) {
@@ -1617,6 +1632,8 @@
       }
     } catch (_) {
       try { doc.body.appendChild(el); } catch (__) {}
+    } finally {
+      isInternalReparenting = false;
     }
 
     if (stageEl) {
@@ -2281,10 +2298,9 @@
   }
 
   function isExpandedDimensions(w, h) {
-    // 常规面板 (>180x120)、竖向展开工具栏/环形菜单 (>=44x200) 或横向展开条 (>=220x44)
+    // 常规大面板 (>180x120) 或竖向展开工具栏/菜单 (>=44x220)；不误判横向灵动岛/迷你播放器条
     if (w > 180 && h > 120) return true;
-    if (w >= 44 && h >= 200) return true;
-    if (w >= 220 && h >= 44 && h <= 160) return true;
+    if (w >= 44 && h >= 220) return true;
     return false;
   }
 
@@ -6391,7 +6407,16 @@
         return false;
       }
       if (prev.dockMode === 'reparent') {
-        unmountNativeReparent(prev);
+        // 关键修复：绝不调用 unmountNativeReparent 把旧节点放回 document.body，否则会触发 bodyObserver 无限乒乓死循环卡死页面！
+        const oldEl = prev.el;
+        if (oldEl) {
+          removeDragNeutralizer(oldEl);
+          removeStyleProxyLock(oldEl);
+          nativeReparentMetaMap.delete(oldEl);
+          try { oldEl.removeAttribute('data-st-dock-reparented'); } catch (_) {}
+          try { delete oldEl.dataset.stDockSig; } catch (_) {}
+        }
+        prev.reparentRecord = null;
         prev.el = el;
         prev.expandedOpen = false;
         el.dataset.stDockSig = sig;
@@ -7626,6 +7651,7 @@
     };
 
     const onTopMutation = (mutations) => {
+      if (isInternalReparenting) return;
       let needFallbackScan = false;
       const autoMode = shouldAutoDiscover();
       const pendingRemembered = hasPendingRememberedBalls();
