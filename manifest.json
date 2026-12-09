@@ -5,12 +5,21 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "57ecafbc5773e3612eccbd3c15f01216897d4e6e5a032921bd8cb76cb293eaf8",
   "changelog": [
+    {
+      "version": "2.0.6",
+      "date": "2026-12-10",
+      "items": [
+        "【彻底修复打开诊断页或点击一键修复时页面卡死】为 hasLargeVisibleChild 增加单次最多 45 个节点的严格遍历预算并跳过 SVG/叶子节点，消除多悬浮窗下的同步回流风暴；诊断扫描与一键修复改为异步分帧执行（不再阻塞点击线程），开发者完整 JSON 报告改为按需展开/复制生成，大幅降低移动端内存与渲染开销。",
+        "【修复诊断中心误报 om-fab-main 等外壳型悬浮球】ERR_PREHIDE_CLIP_CONFLICT 改为精准检测收纳盒自身的停泊属性、clip-path: inset(100%) 或内联 pointer-events: none，不再把原插件自身外壳 CSS 的 pointer-events: none 误判为锁死。",
+        "【优化移动端诊断面板滚动流畅度】为 .st-dock-subview 补齐 flex: 1 / min-height: 0 / -webkit-overflow-scrolling: touch，且诊断页打开期间暂停后台心跳展开检测，避免前后台互抢主线程。"
+      ]
+    },
     {
       "version": "2.0.5",
       "date": "2026-12-10",
