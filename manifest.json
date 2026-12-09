@@ -9,7 +9,7 @@
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "38dbc4f9b9f843b3ab793162051e0a2048542228c79cf6402e9aee8cc2da178c",
+  "sha256": "1df80c2989ba55d462c5018e93871c459d338e90edf8591f7bbb84f757d51af8",
   "changelog": [
     {
       "version": "2.3.0",
