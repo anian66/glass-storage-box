@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "ef3fa7b98291b0a619851663bc873b1d97e14573ec8637cafd94761d88ebed14",
   "changelog": [
+    {
+      "version": "2.2.1",
+      "date": "2026-12-10",
+      "items": [
+        "【彻底消除 om-fab-main 外壳型直移误报锁死】ERR_PREHIDE_CLIP_CONFLICT 在仅检测到内联 pointer-events: none 但无 clip-path/停泊标记时，自动校验内部可点击子按钮（resolveClickTarget）是否可交互，不再将自带 pointer-events: none !important 的外壳容器误报为锁死。",
+        "【彻底修复 Living Japan 等复合面板容器误收与直移裁切】将复合容器自动下钻（如 div#living-japan-floating-control -> button#living-japan-open）前置至 dockElement 入口覆盖即时拦截路径，并将内嵌面板防裁切护栏提升至 userMode 之前。"
+      ]
+    },
     {
       "version": "2.2.0",
       "date": "2026-12-10",
