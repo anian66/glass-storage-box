@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.1.0 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.1.1 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,18 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.1.0';
+  const SCRIPT_VERSION = '2.1.1';
   const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.1.1',
+      date: '2026-12-10',
+      items: [
+        '【修复外壳型悬浮球点击无响应（如 om-fab-main）】增强 resolveClickTarget：当外层 DIV 自身为 pointer-events: none 外壳或不含原生 <button> 时，自动下钻定位内部可点击子按钮（如 #om-fab-main-btn、cursor: pointer 或带框架点击事件的子节点），彻底解决事件只派发到外壳不触发内部按钮的问题。',
+        '【消除重复/父子指纹导致的假性缺失告警】新增 isSavedBallCoveredByDocked 判定：若已记住指纹对应的节点与当前已收纳项同 ID 或互为父子容器（如 living-japan-floating-control 与 living-japan-open、om-fab-main-btn 与 om-fab-main），不再误报 ERR_RESTORE_MISSING 或空转心跳恢复；同时为真正失效的旧指纹提供「一键清理失效指纹」修复项。',
+      ],
+    },
     {
       version: '2.1.0',
       date: '2026-12-10',
@@ -2005,11 +2013,28 @@
     return null;
   }
 
+  function isSavedBallCoveredByDocked(sig, fp) {
+    if (dockedItems.has(sig)) return true;
+    if (!fp || dockedItems.size === 0) return false;
+    const fpId = typeof fp.elementId === 'string' ? fp.elementId : '';
+    let fpEl = null;
+    if (fpId) {
+      try { fpEl = doc.getElementById(fpId); } catch (_) { fpEl = null; }
+    }
+    for (const item of dockedItems.values()) {
+      const el = item?.el;
+      if (!el || !el.isConnected) continue;
+      if (fpId && el.id === fpId) return true;
+      if (fpEl && (fpEl === el || fpEl.contains(el) || el.contains(fpEl))) return true;
+    }
+    return false;
+  }
+
   function hasPendingRememberedBalls() {
     const entries = Object.entries(state.savedBalls || {});
     if (entries.length === 0) return false;
-    for (const [sig] of entries) {
-      if (!state.ignored.includes(sig) && !dockedItems.has(sig)) return true;
+    for (const [sig, fp] of entries) {
+      if (!state.ignored.includes(sig) && !isSavedBallCoveredByDocked(sig, fp)) return true;
     }
     return false;
   }
@@ -2050,7 +2075,7 @@
     isBatchDocking = true;
     try {
       for (const [sig, fp] of entries) {
-        if (!fp || state.ignored.includes(sig) || dockedItems.has(sig)) continue;
+        if (!fp || state.ignored.includes(sig) || isSavedBallCoveredByDocked(sig, fp)) continue;
         const found = findElementByFingerprint(fp);
         if (found && found.isConnected && !isElParked(found) && found.getAttribute('data-st-dock-reparented') !== '1') {
           const ok = dockElement(found, false, { hostId: fp.hostId || '', forceSourceType: fp.sourceType || '', fromRestore: true, preferredSig: sig });
@@ -2943,32 +2968,69 @@
 
   function resolveClickTarget(el) {
     if (!el) return el;
+    let selfPointerNone = false;
     // 若元素处于收纳盒停泊态（由收纳盒施加的 pointer-events: none），绝不能因此错误跳转到父容器！
     if (!isElParked(el)) {
       try {
         const cs = hostWin.getComputedStyle(el);
-        if (cs && cs.pointerEvents === 'none' && el.parentElement && el.parentElement !== doc.body) {
-          const pcs = hostWin.getComputedStyle(el.parentElement);
-          if (pcs && pcs.pointerEvents !== 'none') return el.parentElement;
-        }
+        selfPointerNone = Boolean(cs && cs.pointerEvents === 'none');
       } catch (_) {}
     }
-    if (el.tagName === 'BUTTON' || el.tagName === 'A') return el;
-    // 若容器自身已绑定显式点击回调或框架事件属性，直接触发容器本身，避免误点内部关闭/辅助小按钮
-    if (typeof el.onclick === 'function' || hasFrameworkClickProps(el)) return el;
-    const innerBtn = el.querySelector('button:not([disabled]), a[href], [role="button"]');
-    if (innerBtn && isCandidateVisible(innerBtn)) {
+    if (!selfPointerNone && (el.tagName === 'BUTTON' || el.tagName === 'A')) return el;
+    // 若容器自身可交互且已绑定显式点击回调或框架事件属性，直接触发容器本身，避免误点内部关闭/辅助小按钮
+    if (!selfPointerNone && (typeof el.onclick === 'function' || hasFrameworkClickProps(el))) return el;
+
+    const isSecondaryBtn = (cand, elArea) => {
       try {
-        const elRect = el.getBoundingClientRect();
-        const btnRect = innerBtn.getBoundingClientRect();
-        const elArea = Math.max(1, elRect.width * elRect.height);
-        const btnArea = btnRect.width * btnRect.height;
-        const btnHint = `${innerBtn.id || ''} ${typeof innerBtn.className === 'string' ? innerBtn.className : ''} ${innerBtn.getAttribute('aria-label') || ''} ${innerBtn.title || ''} ${(innerBtn.textContent || '').trim()}`;
-        const isSecondarySmallBtn = btnArea / elArea < 0.45 && /(close|dismiss|hide|mute|remove|del|×|✕|✖)/i.test(btnHint);
-        if (!isSecondarySmallBtn) return innerBtn;
+        const r = cand.getBoundingClientRect();
+        const area = r.width * r.height;
+        const hint = `${cand.id || ''} ${typeof cand.className === 'string' ? cand.className : ''} ${cand.getAttribute?.('aria-label') || ''} ${cand.title || ''} ${(cand.textContent || '').trim()}`;
+        return elArea > 0 && area / elArea < 0.45 && /(close|dismiss|hide|mute|remove|del|×|✕|✖)/i.test(hint);
       } catch (_) {
-        return innerBtn;
+        return false;
       }
+    };
+
+    let elArea = 1;
+    try {
+      const er = el.getBoundingClientRect();
+      elArea = Math.max(1, er.width * er.height);
+    } catch (_) {}
+
+    const innerBtn = el.querySelector?.('button:not([disabled]), a[href], [role="button"]');
+    if (innerBtn && isCandidateVisible(innerBtn) && !isSecondaryBtn(innerBtn, elArea)) {
+      return innerBtn;
+    }
+
+    // 兼容 DIV/SPAN 外壳型悬浮球（如 div#om-fab-main 内嵌 div#om-fab-main-btn）：下钻查找真实可点击子元素
+    try {
+      const descendants = el.querySelectorAll ? Array.from(el.querySelectorAll('*')).slice(0, 24) : [];
+      let bestCand = null;
+      let bestScore = -1;
+      for (const child of descendants) {
+        if (!child || child.nodeType !== 1 || !isCandidateVisible(child)) continue;
+        if (isSecondaryBtn(child, elArea)) continue;
+        const ccs = hostWin.getComputedStyle(child);
+        if (!ccs || ccs.pointerEvents === 'none') continue;
+        let score = 0;
+        if (typeof child.onclick === 'function' || hasFrameworkClickProps(child)) score += 6;
+        const idCls = `${child.id || ''} ${typeof child.className === 'string' ? child.className : ''}`;
+        if (/(?:^|[-_])(btn|button|fab|trigger|toggle|open|handle|orb)(?:$|[-_])/i.test(idCls)) score += 4;
+        if (ccs.cursor === 'pointer') score += 3;
+        if (selfPointerNone) score += 2;
+        if (score > bestScore && score >= 3) {
+          bestScore = score;
+          bestCand = child;
+        }
+      }
+      if (bestCand) return bestCand;
+    } catch (_) {}
+
+    if (selfPointerNone && el.parentElement && el.parentElement !== doc.body) {
+      try {
+        const pcs = hostWin.getComputedStyle(el.parentElement);
+        if (pcs && pcs.pointerEvents !== 'none') return el.parentElement;
+      } catch (_) {}
     }
     return el;
   }
@@ -5201,10 +5263,10 @@
       });
     }
 
-    // 3. 检测已记住但未能恢复的悬浮窗
+    // 3. 检测已记住但未能恢复的悬浮窗（自动排除与已收纳项同 ID 或互为父子的重复历史指纹）
     const missingSaved = [];
     for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
-      if (state.ignored.includes(sig) || dockedItems.has(sig)) continue;
+      if (state.ignored.includes(sig) || isSavedBallCoveredByDocked(sig, fp)) continue;
       missingSaved.push({ sig, label: state.customLabels[sig] || fp?.label || sig, elementId: fp?.elementId || '' });
     }
     if (missingSaved.length > 0) {
@@ -5215,8 +5277,8 @@
         sig: missingSaved[0].sig,
         targetName: missingSaved.map((m) => m.label).slice(0, 3).join('、'),
         reason: '对应扩展可能尚未加载完成、已被禁用，或更新后修改了 DOM ID/类名导致指纹失配。',
-        solution: '如果该扩展仍在屏幕外显示，请点顶部「+」手动重新拾取一次即可更新指纹。',
-        fixAction: null,
+        solution: '如果该扩展仍在屏幕外显示，请点顶部「+」手动重新拾取；若确认已卸载/停用，可点击「一键修复」清理失效指纹。',
+        fixAction: 'prune-missing-saved',
         snippet: JSON.stringify(missingSaved.slice(0, 8), null, 2),
       });
     }
@@ -5288,9 +5350,22 @@
       }
       if (issue.fixAction === 'rescan-item') {
         pruneDeadItems();
-        restoreRememberedBalls();
+        restoreRememberedBalls({ force: true });
         scanFloatingElements();
         return true;
+      }
+      if (issue.fixAction === 'prune-missing-saved') {
+        let removed = 0;
+        for (const [s, fp] of Object.entries(state.savedBalls || {})) {
+          if (state.ignored.includes(s) || isSavedBallCoveredByDocked(s, fp)) continue;
+          delete state.savedBalls[s];
+          removed++;
+        }
+        if (removed > 0) {
+          saveState();
+          updatePreHideStyles();
+        }
+        return removed > 0;
       }
     } catch (err) {
       recordDiagError('ERR_AUTO_FIX_FAILED', 'applyDiagnosticFix', `自动修复 ${issue.code} 失败`, err, { sig: issue.sig });
