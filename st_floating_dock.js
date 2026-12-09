@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.7 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.0.8 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,17 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.7';
+  const SCRIPT_VERSION = '2.0.8';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.8',
+      date: '2026-12-10',
+      items: [
+        '【新增样式守护 MutationObserver 频率熔断器】当某个第三方插件高频改写悬浮球 style/class 与收纳盒互搏（500ms 内超过 12 次）时，自动断开该节点的样式守护防止整个页面卡死，并在诊断中心记录 ERR_STYLE_OBSERVER_LOOP 精准指出冲突插件；同时在诊断页打开期间暂停样式守护回调。',
+      ],
+    },
     {
       version: '2.0.7',
       date: '2026-12-10',
@@ -1129,8 +1136,31 @@
   function watchDockedElementStyle(el) {
     if (!el || el.nodeType !== 1 || elementStyleObservers.has(el)) return;
     try {
+      let winStart = 0;
+      let hitCount = 0;
       const obs = new MutationObserver(() => {
-        if (isCleanedUp || !el.isConnected) return;
+        if (isCleanedUp || !el.isConnected || isDiagOpen) return;
+        const now = Date.now();
+        if (now - winStart > 500) {
+          winStart = now;
+          hitCount = 1;
+        } else {
+          hitCount++;
+          if (hitCount > 12) {
+            // 频率熔断：防止与第三方插件的 MutationObserver / 滚动样式写入陷入死循环卡死页面
+            try { obs.disconnect(); } catch (_) {}
+            elementStyleObservers.delete(el);
+            const sig = el.dataset?.stDockSig || el.id || el.tagName;
+            recordDiagError(
+              'ERR_STYLE_OBSERVER_LOOP',
+              'watchDockedElementStyle',
+              `检测到「${sig}」高频修改样式（500ms 内 >12 次），已自动熔断样式守护防止页面卡死`,
+              null,
+              { sig, tag: el.tagName, id: el.id || '' }
+            );
+            return;
+          }
+        }
         const sig = el.dataset?.stDockSig;
         const item = sig ? dockedItems.get(sig) : null;
         if (!item || item.el !== el || item.expandedOpen || item.isDispatchingClick) return;
@@ -1138,7 +1168,7 @@
         if (isElementExpandedPanel(el)) {
           item.expandedOpen = true;
           item.collapseMissCount = 0;
-          item.expandGraceUntil = Date.now() + 900;
+          item.expandGraceUntil = now + 900;
           unparkEl(el);
           return;
         }
