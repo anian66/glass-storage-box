@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.6 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.0.7 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,18 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.6';
+  const SCRIPT_VERSION = '2.0.7';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.7',
+      date: '2026-12-10',
+      items: [
+        '【彻底修复移动端在诊断页下滑滚动时卡死】诊断页打开时自动关闭面板实时 backdrop-filter 毛玻璃重绘（改用高清晰底色，返回主网格自动恢复毛玻璃），并移除嵌套横向滚动与 contain 冲突，彻底解决手机端浏览器滚动毛玻璃长列表时的 GPU 合成器死锁。',
+        '【视口滚动定位节流】为 visualViewport scroll/resize 监听器加入 requestAnimationFrame 节流，并在诊断页滚动期间跳过面板重排，消除手机地址栏伸缩触发的连续同步回流。',
+      ],
+    },
     {
       version: '2.0.6',
       date: '2026-12-10',
@@ -3292,6 +3300,12 @@
         z-index: 99951;
       }
       .st-dock-panel.is-open { pointer-events: auto; opacity: 1; transform: scale(1) translateY(0); }
+      /* 诊断长列表页临时关闭实时 backdrop-filter，彻底避免手机端滚动触发 GPU 合成器死锁 */
+      .st-dock-panel.is-diag-mode {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        background: var(--dock-bg-strong);
+      }
 
       .st-dock-header {
         display: flex;
@@ -3615,16 +3629,15 @@
         margin: 0;
         padding: 6px 8px;
         border-radius: 8px;
-        background: rgba(15, 23, 42, 0.86);
+        background: rgba(15, 23, 42, 0.88);
         color: #e2e8f0;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         font-size: 10.5px;
         line-height: 1.45;
-        overflow-x: auto;
+        max-height: 92px;
+        overflow: hidden;
         white-space: pre-wrap;
         word-break: break-all;
-        user-select: text;
-        -webkit-user-select: text;
       }
       .st-diag-test-list {
         display: flex;
@@ -3921,7 +3934,7 @@
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
-        contain: layout style;
+        touch-action: pan-y;
         font-size: 12px;
       }
       .st-dock-subview.is-visible { display: flex; }
@@ -5526,6 +5539,7 @@
     itemEditorEl.classList.toggle('is-visible', viewName === 'item-editor');
     if (updatesViewEl) updatesViewEl.classList.toggle('is-visible', viewName === 'updates');
     if (diagViewEl) diagViewEl.classList.toggle('is-visible', viewName === 'diagnostics');
+    if (panelEl) panelEl.classList.toggle('is-diag-mode', isDiagOpen);
     updateReleasedBar();
 
     if (viewName === 'appearance') {
@@ -6043,6 +6057,16 @@
     if (shape === 'bookmark') return { w: Math.round(34 * scale), h: Math.round(58 * scale), margin: 0 };
     if (shape === 'circle') return { w: Math.round(48 * scale), h: Math.round(48 * scale), margin: 10 };
     return { w: Math.round(46 * scale), h: Math.round(46 * scale), margin: 10 };
+  }
+
+  let posOrbRaf = false;
+  function schedulePositionOrb() {
+    if (isCleanedUp || isDiagOpen || posOrbRaf) return;
+    posOrbRaf = true;
+    hostWin.requestAnimationFrame(() => {
+      posOrbRaf = false;
+      if (!isCleanedUp && !isDiagOpen) positionOrb();
+    });
   }
 
   function positionOrb() {
@@ -7248,9 +7272,9 @@
     doc.addEventListener('keydown', onKeyDown, false);
     hostWin.addEventListener('error', onDiagWinError, false);
     hostWin.addEventListener('unhandledrejection', onDiagRejection, false);
-    hostWin.addEventListener('resize', positionOrb, false);
-    hostWin.visualViewport?.addEventListener('resize', positionOrb, false);
-    hostWin.visualViewport?.addEventListener('scroll', positionOrb, false);
+    hostWin.addEventListener('resize', schedulePositionOrb, false);
+    hostWin.visualViewport?.addEventListener('resize', schedulePositionOrb, false);
+    hostWin.visualViewport?.addEventListener('scroll', schedulePositionOrb, false);
   }
 
   function onKeyDown(e) {
@@ -7324,9 +7348,9 @@
     doc.removeEventListener('keydown', onKeyDown);
     hostWin.removeEventListener('error', onDiagWinError);
     hostWin.removeEventListener('unhandledrejection', onDiagRejection);
-    hostWin.removeEventListener('resize', positionOrb);
-    hostWin.visualViewport?.removeEventListener('resize', positionOrb);
-    hostWin.visualViewport?.removeEventListener('scroll', positionOrb);
+    hostWin.removeEventListener('resize', schedulePositionOrb);
+    hostWin.visualViewport?.removeEventListener('resize', schedulePositionOrb);
+    hostWin.visualViewport?.removeEventListener('scroll', schedulePositionOrb);
     window.removeEventListener('pagehide', cleanup);
     window.removeEventListener('unload', cleanup);
     window.removeEventListener('beforeunload', cleanup);
