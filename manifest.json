@@ -5,12 +5,21 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "5326683b4ba41df33bd774b625612855aec5306d2916a37ff282961654546974",
+  "sha256": "cc5857a430e5f50497f0030fcf45179e943b32bf3af431a44c86eb325070f31e",
   "changelog": [
+    {
+      "version": "2.3.2",
+      "date": "2026-12-10",
+      "items": [
+        "【修复 Canvas/Video 点击目标】镜像代理识别到内部 Canvas/Video 时，将合成触控/指针事件派发到实际媒体节点本身；事件继续向上冒泡，兼容监听绑定在画布、视频或外层容器上的插件。",
+        "【修复模式切换假成功】原生直移遇到 Canvas、Video、Iframe、Shadow DOM、嵌入面板或框架硬护栏时，明确阻止切换并返回原因；编辑器显示实际运行模式，不再把未生效的偏好误报为已切换。",
+        "【诊断建议校准】镜像点击无响应时，仅在原生直移确实安全可用时推荐切换；受保护节点提供移出恢复选项，避免一键修复反复写入无效模式。"
+      ]
+    },
     {
       "version": "2.3.1",
       "date": "2026-12-10",

@@ -57,6 +57,7 @@ import {
 } from './scanner.js';
 import {
   hasFrameworkVdomMarker,
+  getNativeReparentBlockReason,
   switchItemDockMode,
   renderItemIcon,
   flushDirtyIcons,
@@ -2219,6 +2220,10 @@ export function renderItemEditor(sig) {
     shape: 'rounded',
   };
 
+  const preferredMode = state.itemModes?.[sig] || 'auto';
+  const reparentBlockReason = getNativeReparentBlockReason(item.el, sig, item.hostId, item.isIsland, item.autoPreset, 'reparent');
+  const effectiveSelectedMode = preferredMode === 'reparent' && reparentBlockReason ? 'mirror' : preferredMode;
+
   dom.itemEditorEl.innerHTML = `
     <div class="st-dock-field">
       <span class="st-dock-field-label">显示名称</span>
@@ -2226,13 +2231,14 @@ export function renderItemEditor(sig) {
     </div>
 
     <div class="st-dock-field">
-      <span class="st-dock-field-label">收纳兼容模式（当前：${item.dockMode === 'reparent' ? '原生直移' : '镜像代理'}${hasFrameworkVdomMarker(item.el) ? ' · 框架硬护栏已锁定' : ''}）</span>
+      <span class="st-dock-field-label">收纳兼容模式（实际运行：${item.dockMode === 'reparent' ? '原生直移' : '镜像代理'}）</span>
       <div class="st-chip-group">
         ${[['auto', '自动识别'], ['reparent', '原生直移'], ['mirror', '镜像代理']].map(([m, txt]) => {
-          const locked = m === 'reparent' && hasFrameworkVdomMarker(item.el);
-          return `<button type="button" class="st-chip-btn${(state.itemModes?.[sig] || 'auto') === m ? ' is-active' : ''}" data-ed-dock-mode="${m}" ${locked ? 'disabled title="该节点由前端框架管理，禁止原生直移以防崩溃"' : ''}>${txt}</button>`;
+          const locked = m === 'reparent' && Boolean(reparentBlockReason);
+          return `<button type="button" class="st-chip-btn${effectiveSelectedMode === m ? ' is-active' : ''}" data-ed-dock-mode="${m}" ${locked ? `disabled title="${escapeAttr(reparentBlockReason)}"` : ''}>${txt}</button>`;
         }).join('')}
       </div>
+      ${reparentBlockReason ? `<div class="st-dock-hint" style="margin-top:6px;">原生直移暂不可用：${escapeHtml(reparentBlockReason)}。当前实际使用镜像代理。</div>` : ''}
     </div>
 
     <div class="st-dock-field">

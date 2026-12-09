@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.3.1 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架 — ES Modules 入口)
+ * 玻璃收纳盒 v2.3.2 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架 — ES Modules 入口)
  * 适用环境：SillyTavern 原生扩展（支持 ES Modules 原生加载）
  * 模块结构：
  *  - ./modules/state.js       : 宿主环境、持久化配置、IndexedDB 图标库与共享运行时状态

@@ -436,48 +436,54 @@ export function checkReparentCircuitBreaker(sig, scope, el) {
   return false;
 }
 
-export function shouldUseNativeReparent(el, sig, hostId = '', isIsland = false, autoPreset = null) {
-  if (reparentTrippedSigs.has(sig)) return false;
-  const userMode = state.itemModes && state.itemModes[sig];
-  if (userMode === 'mirror') return false;
+export function getNativeReparentBlockReason(el, sig, hostId = '', isIsland = false, autoPreset = null, requestedMode = null) {
+  if (!el || !el.isConnected) return '原始节点已不存在';
+  const userMode = requestedMode || (state.itemModes && state.itemModes[sig]) || 'auto';
+  if (reparentTrippedSigs.has(sig) && userMode !== 'reparent') return '该节点曾触发搬移熔断，已被安全保护';
+  if (userMode === 'mirror') return '当前已明确设置为镜像代理';
 
   const custom = state.customIcons && state.customIcons[sig];
   const hasCustomOverlayIcon =
     (custom && (custom.type === 'image' || custom.type === 'preset')) ||
     (isIsland && autoPreset && PRESET_ICONS[autoPreset] && (!custom || custom.type !== 'native'));
-  if (hasCustomOverlayIcon) return false;
+  if (hasCustomOverlayIcon) return '当前使用自定义/预设图标，不能同时显示原始节点';
 
   // Shadow DOM 节点不可跨根直移（会丢失 Shadow 内部样式表）
-  if (hostId || (el.getRootNode && el.getRootNode() !== doc)) return false;
-  // Canvas / Video / Iframe 像素级桌宠或嵌入式窗口必须保持镜像代理（直移进 46px 槽位会裁切或重载 iframe）
-  if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO' || el.tagName === 'IFRAME') return false;
-  if (el.querySelector && el.querySelector('video, canvas, iframe')) return false;
+  if (hostId || (el.getRootNode && el.getRootNode() !== doc)) return '节点位于 Shadow DOM 中，跨根搬移会丢失原样式';
+  // Canvas / Video / Iframe 像素级桌宠或嵌入式窗口必须保持镜像代理（直移进图标槽可能裁切画面或重载嵌入内容）
+  if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO' || el.tagName === 'IFRAME') return '这是 Canvas/Video/Iframe 特殊悬浮窗，原生直移可能裁切画面或重载内容';
+  if (el.querySelector && el.querySelector('video, canvas, iframe')) return '节点内部含 Canvas/Video/Iframe，当前版本保留镜像模式以避免画面异常';
 
   // 球与面板合一的复合容器不可直移，防止弹出面板被 46px 图标格裁切（优先于旧配置）
-  if (hasEmbeddedPopupOrPanel(el)) return false;
+  if (hasEmbeddedPopupOrPanel(el)) return '悬浮球与展开面板位于同一容器，直移会裁切面板';
   // 若节点内部藏有当前不可见的子菜单/容器（常见点击后原地展开），保守使用镜像模式防止被槽位 overflow:hidden 与 transform 裁切
   try {
     const hiddenSub = el.querySelector?.('div, section, ul, nav, aside');
     if (hiddenSub) {
       const hcs = hostWin.getComputedStyle(hiddenSub);
-      if (hcs && (hcs.display === 'none' || hcs.visibility === 'hidden')) return false;
+      if (hcs && (hcs.display === 'none' || hcs.visibility === 'hidden')) return '节点内部含隐藏子菜单/面板，直移后可能被图标槽裁切';
     }
   } catch (_) {}
 
   // 硬护栏（不可被用户模式绕过）：React / Vue / Svelte / Angular 等 VDOM 托管节点严禁直移，防止框架 removeChild 崩溃
-  if (hasFrameworkVdomMarker(el)) return false;
+  if (hasFrameworkVdomMarker(el)) return '节点由 React/Vue/Svelte 等前端框架管理，禁止原生直移';
 
-  if (userMode === 'reparent') return true;
-
-  // 自动模式安全护栏：
-  // 4. 位于带 ID 父容器（如 #living-japan-floating-control / #sheld / #movingDivs）内的子节点不直移，防止祖先作用域 CSS 失效
-  const p = el.parentElement;
-  if (p && p !== doc.body && p !== doc.documentElement) {
-    if (p.id || (p.className && typeof p.className === 'string' && p.className.trim())) {
-      return false;
+  // 自动模式额外保护：带 ID/类名的父容器可能提供必要的作用域 CSS；显式直移请求可绕过此软护栏。
+  if (userMode !== 'reparent') {
+    const p = el.parentElement;
+    if (p && p !== doc.body && p !== doc.documentElement) {
+      if (p.id || (p.className && typeof p.className === 'string' && p.className.trim())) {
+        return '自动模式下，节点位于有独立样式作用域的父容器内';
+      }
     }
   }
-  return true;
+  return '';
+}
+
+export function shouldUseNativeReparent(el, sig, hostId = '', isIsland = false, autoPreset = null) {
+  const userMode = state.itemModes && state.itemModes[sig];
+  if (getNativeReparentBlockReason(el, sig, hostId, isIsland, autoPreset, userMode || 'auto')) return false;
+  return userMode === 'reparent' || userMode !== 'mirror';
 }
 
 export function mountNativeReparent(item) {
@@ -624,18 +630,21 @@ export function unmountNativeReparent(item) {
 }
 
 export function switchItemDockMode(item, targetMode) {
-  if (!item || !item.el || !item.el.isConnected) return;
-  let effectiveTargetMode = targetMode;
-  if (effectiveTargetMode === 'reparent' && hasFrameworkVdomMarker(item.el)) {
-    // 框架 VDOM 托管节点硬护栏：禁止切换为原生直移，强制回退至镜像代理
-    effectiveTargetMode = 'mirror';
-  }
-  if (effectiveTargetMode === 'reparent') {
+  if (!item || !item.el || !item.el.isConnected) return false;
+  const requested = ['auto', 'reparent', 'mirror'].includes(targetMode) ? targetMode : 'mirror';
+  if (requested === 'reparent') {
+    // 用户主动重试时允许清除旧熔断计数；结构性硬护栏仍然不可绕过。
     reparentTrippedSigs.delete(item.sig);
     reparentFreqMap.delete(item.sig);
+    const blockReason = getNativeReparentBlockReason(item.el, item.sig, item.hostId, item.isIsland, item.autoPreset, 'reparent');
+    if (blockReason) {
+      item.modeBlockReason = blockReason;
+      return false;
+    }
   }
-  state.itemModes[item.sig] = effectiveTargetMode;
+  state.itemModes[item.sig] = requested;
   saveState();
+  item.modeBlockReason = '';
 
   const wantReparent = shouldUseNativeReparent(item.el, item.sig, item.hostId, item.isIsland, item.autoPreset);
   if (wantReparent && item.dockMode !== 'reparent') {
@@ -646,6 +655,9 @@ export function switchItemDockMode(item, targetMode) {
     parkEl(item.el);
     renderItemIcon(item);
   }
+  return requested === 'auto'
+    ? item.dockMode === (wantReparent ? 'reparent' : 'mirror')
+    : item.dockMode === requested;
 }
 
 
@@ -1389,31 +1401,51 @@ export function triggerOriginalElement(item, pointerType = '') {
     cx = rect.left + rect.width / 2 || 20;
     cy = rect.top + rect.height * 0.55 || 20;
 
-    // 若是视频/Canvas 像素级点击检测型悬浮小人（如 st-chatu8 视频模式），自动定位画布上的非透明像素坐标
-    const hitCanvas = target.querySelector?.('canvas');
-    if (hitCanvas && hitCanvas.width > 0 && hitCanvas.height > 0) {
-      try {
-        const ctx = hitCanvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          const cr = hitCanvas.getBoundingClientRect();
-          const cw = hitCanvas.width;
-          const ch = hitCanvas.height;
-          const samples = [
-            [0.5, 0.55], [0.5, 0.45], [0.5, 0.65], [0.5, 0.35],
-            [0.4, 0.55], [0.6, 0.55], [0.5, 0.75], [0.5, 0.25],
-          ];
-          for (const [rx, ry] of samples) {
-            const px = Math.min(cw - 1, Math.max(0, Math.floor(cw * rx)));
-            const py = Math.min(ch - 1, Math.max(0, Math.floor(ch * ry)));
-            const alpha = ctx.getImageData(px, py, 1, 1).data[3];
-            if (alpha > 20) {
-              cx = cr.left + cr.width * rx;
-              cy = cr.top + cr.height * ry;
-              break;
+    // 视频/Canvas 型悬浮球：事件必须派发到真正接收指针的画布，而不只是外层 DIV。
+    // 画布上的事件会正常冒泡到外层容器，因此同时兼容监听在 canvas 与祖先节点上的插件。
+    let hitSurface = null;
+    try {
+      const candidates = /^(CANVAS|VIDEO)$/.test(target.tagName)
+        ? [target]
+        : Array.from(target.querySelectorAll?.('canvas, video') || []).slice(0, 8);
+      hitSurface = candidates.find((node) => {
+        if (!node?.isConnected) return false;
+        const r = node.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      }) || null;
+    } catch (_) {}
+    const hitCanvas = hitSurface?.tagName === 'CANVAS' ? hitSurface : null;
+    if (hitSurface) {
+      const surfaceRect = hitSurface.getBoundingClientRect();
+      // 将事件派发到可见画布/视频本身。事件仍会冒泡到外层 DIV，但也能命中绑定在媒体节点上的监听器。
+      target = hitSurface;
+      cx = surfaceRect.left + surfaceRect.width / 2;
+      cy = surfaceRect.top + surfaceRect.height / 2;
+      // 若是 2D 透明像素画布，尽量把坐标落在非透明像素上，避免点到透明边缘。
+      if (hitCanvas && hitCanvas.width > 0 && hitCanvas.height > 0) {
+        try {
+          const ctx = hitCanvas.getContext('2d', { willReadFrequently: true });
+          if (ctx) {
+            const cr = hitCanvas.getBoundingClientRect();
+            const cw = hitCanvas.width;
+            const ch = hitCanvas.height;
+            const samples = [
+              [0.5, 0.55], [0.5, 0.45], [0.5, 0.65], [0.5, 0.35],
+              [0.4, 0.55], [0.6, 0.55], [0.5, 0.75], [0.5, 0.25],
+            ];
+            for (const [rx, ry] of samples) {
+              const px = Math.min(cw - 1, Math.max(0, Math.floor(cw * rx)));
+              const py = Math.min(ch - 1, Math.max(0, Math.floor(ch * ry)));
+              const alpha = ctx.getImageData(px, py, 1, 1).data[3];
+              if (alpha > 20) {
+                cx = cr.left + cr.width * rx;
+                cy = cr.top + cr.height * ry;
+                break;
+              }
             }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
 
     dispatchMeta = dispatchTapSequence(target, cx, cy, el, pointerType);

@@ -127,10 +127,19 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '2.3.1';
+export const SCRIPT_VERSION = '2.3.2';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '2.3.2',
+    date: '2026-12-10',
+    items: [
+      '【修复 Canvas/Video 点击目标】镜像代理识别到内部 Canvas/Video 时，将合成触控/指针事件派发到实际媒体节点本身；事件继续向上冒泡，兼容监听绑定在画布、视频或外层容器上的插件。',
+      '【修复模式切换假成功】原生直移遇到 Canvas、Video、Iframe、Shadow DOM、嵌入面板或框架硬护栏时，明确阻止切换并返回原因；编辑器显示实际运行模式，不再把未生效的偏好误报为已切换。',
+      '【诊断建议校准】镜像点击无响应时，仅在原生直移确实安全可用时推荐切换；受保护节点提供移出恢复选项，避免一键修复反复写入无效模式。',
+    ],
+  },
   {
     version: '2.3.1',
     date: '2026-12-10',

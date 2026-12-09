@@ -30,6 +30,7 @@ import {
 } from './scanner.js';
 import {
   hasFrameworkVdomMarker,
+  getNativeReparentBlockReason,
   hasEmbeddedPopupOrPanel,
   resolveClickTarget,
   dispatchTapSequence,
@@ -353,6 +354,9 @@ export function runDiagnosticScan() {
         ? el.querySelector?.('button:not([disabled]), a[href], [role="button"]')
         : null;
       if (innerBtn && (el.children?.length || 0) > 1) {
+        const reparentBlockReason = getNativeReparentBlockReason(
+          el, sig, item.hostId, item.isIsland, item.autoPreset, 'reparent'
+        );
         issues.push({
           severity: 'info',
           code: 'INFO_MULTI_INTERACTIVE_CHILDREN',
@@ -360,30 +364,43 @@ export function runDiagnosticScan() {
           sig,
           targetName: label,
           reason: '这个图标里面有好几个能点的地方，平时一般都能正常打开，只是偶尔可能点偏（比如点成关闭或静音）。',
-          solution: '如果平时点开都正常，直接忽略就行！只有点开不对劲时，再点「一键修复」或移出单独用。',
-          fixAction: hasFrameworkVdomMarker(el) ? null : 'switch-reparent',
+          solution: reparentBlockReason
+            ? `如果平时点开都正常，直接忽略就行。当前节点不适合原生直移：${reparentBlockReason}。`
+            : '如果点开位置不对，可以一键切换为「原生直移」再测试；正常使用时无需处理。',
+          fixAction: reparentBlockReason ? null : 'switch-reparent',
           snippet: JSON.stringify({
             sig,
             outerTag: el.tagName,
             innerBtnTag: innerBtn.tagName,
             innerBtnId: innerBtn.id || '',
             innerBtnClass: typeof innerBtn.className === 'string' ? innerBtn.className : '',
+            reparentBlockReason,
           }, null, 2),
         });
       }
     }
 
     if (item.lastTriggerTrace && item.lastTriggerTrace.liveTestNoResponse) {
+      const reparentBlockReason = item.dockMode === 'reparent'
+        ? ''
+        : getNativeReparentBlockReason(el, sig, item.hostId, item.isIsland, item.autoPreset, 'reparent');
+      const fixAction = item.dockMode === 'reparent'
+        ? 'switch-mirror'
+        : (reparentBlockReason ? 'release-item' : 'switch-reparent');
       issues.push({
         severity: 'error',
         code: 'ERR_CLICK_NO_VISIBLE_RESPONSE',
         title: `「${label}」刚才试着点了一下，好像没反应`,
         sig,
         targetName: label,
-        reason: `用现在的「${item.dockMode === 'reparent' ? '直接放进盒子里' : '影子代点'}」方式点完后，屏幕上没有弹出窗口，可能是这个方式和它不太合拍。`,
-        solution: `点下面「一键修复」换成「${item.dockMode === 'reparent' ? '影子代点' : '直接放进盒子里'}」再测一次；如果两种都没反应，就点「移出恢复」放回桌面，再把报告发给作者。`,
-        fixAction: item.dockMode === 'reparent' ? 'switch-mirror' : (hasFrameworkVdomMarker(el) ? null : 'switch-reparent'),
-        snippet: JSON.stringify({ sig, trace: item.lastTriggerTrace, snapshot: snap }, null, 2),
+        reason: `用现在的「${item.dockMode === 'reparent' ? '直接放进盒子里' : '镜像代理'}」方式点完后，屏幕上没有检测到窗口变化。模拟点击不等于真实手指点击，部分插件会要求事件直接命中内部画布或原始按钮。`,
+        solution: item.dockMode === 'reparent'
+          ? '可以先切回「镜像代理」再测一次；如果仍无响应，使用「移出恢复」让原悬浮窗回到桌面。'
+          : (reparentBlockReason
+            ? `当前不允许安全地改成原生直移（${reparentBlockReason}）。建议点「一键修复」移出并恢复原悬浮窗，避免继续隐藏一个无法可靠代点的按钮。`
+            : '可以点「一键修复」切换为「原生直移」再测试；若仍无响应，再移出恢复。'),
+        fixAction,
+        snippet: JSON.stringify({ sig, trace: item.lastTriggerTrace, snapshot: snap, reparentBlockReason }, null, 2),
       });
     }
   }
@@ -474,14 +491,20 @@ export function applyDiagnosticFix(issue) {
   const item = issue.sig ? dockedItems.get(issue.sig) : null;
   try {
     if (issue.fixAction === 'switch-mirror' && item) {
-      switchItemDockMode(item, 'mirror');
+      const switched = switchItemDockMode(item, 'mirror');
+      if (!switched) return false;
       if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
       return true;
     }
     if (issue.fixAction === 'switch-reparent' && item) {
-      switchItemDockMode(item, 'reparent');
+      const switched = switchItemDockMode(item, 'reparent');
+      if (!switched) return false;
       if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
       return true;
+    }
+    if (issue.fixAction === 'release-item' && item) {
+      undockElement(issue.sig, true);
+      return !dockedItems.has(issue.sig);
     }
     if (issue.fixAction === 'fix-reparent-clip' && item && item.el) {
       updatePreHideStyles();
