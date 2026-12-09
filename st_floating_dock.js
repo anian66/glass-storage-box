@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.4 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.0.5 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,20 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.4';
+  const SCRIPT_VERSION = '2.0.5';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.5',
+      date: '2026-12-10',
+      items: [
+        '【彻底修复盒内部分悬浮窗无法使用】修复镜像停泊态派发点击时未移除 data-st-dock-parked="1" 导致 pointer-events: none !important 锁死的致命问题，同时修复二次唤醒（needSecondTap）在停泊锁死态触发的问题。',
+        '【彻底修复原生直移模式点击失效与隐身】修复原生直移点击被 slotEl stopPropagation() 截断导致 document/body 事件委托插件完全无响应的问题；修复 CSS 预隐藏规则误裁切原生直移节点的问题；修复脚本重建 DOM 时直移状态撕裂的问题；原生直移节点点击后若在原地展开为面板将自动切入镜像模式避免被 46px 槽位裁切。',
+        '【优化点击目标识别、防双击反转与窄条展开判定】resolveClickTarget 不再误点悬浮球内部的关闭/辅助小按钮；触控镜像点击在 touchend 已触发展开/DOM 变更时自动跳过冗余 click 避免打开瞬间关闭；放宽展开面板判定以兼容竖向菜单与横向迷你工具条。',
+        '【新增内置「错误扫描与诊断中心」】顶部新增诊断扫描按钮，一键扫描所有已收纳悬浮窗的样式裁切冲突、直移脱轨、VDOM/复合面板风险、层级压制、点击目标误判、恢复丢失与运行时报错，给出明确原因与解决建议，支持单项实时点击测试、一键自动修复与一键复制结构化错误报告提交开发者排查。',
+      ],
+    },
     {
       version: '2.0.4',
       date: '2026-12-09',
@@ -497,7 +507,7 @@
         preHideStyleEl.id = PREHIDE_STYLE_ID;
         (doc.head || doc.documentElement).appendChild(preHideStyleEl);
       }
-      const selectors = Array.from(knownIds).map((id) => `#${id}:not([data-st-dock-open="1"])`).join(',\n');
+      const selectors = Array.from(knownIds).map((id) => `#${id}:not([data-st-dock-open="1"]):not([data-st-dock-reparented="1"])`).join(',\n');
       preHideStyleEl.textContent = `${selectors} { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; }`;
     } catch (_) {}
   }
@@ -876,9 +886,62 @@
   let pickSuppressUntil = 0;
   let isSettingsOpen = false;
   let isUpdatesOpen = false;
+  let isDiagOpen = false;
   let editingSig = null;
   let updatesViewEl = null;
+  let diagViewEl = null;
+  let diagBtn = null;
   let verPillBtn = null;
+  const DIAG_MAX_ERRORS = 25;
+  const diagRuntimeErrors = [];
+  let lastDiagResult = null;
+
+  function recordDiagError(code, scope, message, err = null, extra = null) {
+    try {
+      const stack = err && err.stack ? String(err.stack).split('\n').slice(0, 6).join('\n') : '';
+      const errMsg = err && err.message ? String(err.message) : String(message || 'Unknown error');
+      const entry = {
+        time: new Date().toISOString(),
+        code: String(code || 'ERR_RUNTIME_EXCEPTION'),
+        scope: String(scope || 'dock'),
+        message: errMsg.slice(0, 260),
+        stack: stack.slice(0, 800),
+        extra: extra || null,
+      };
+      diagRuntimeErrors.push(entry);
+      if (diagRuntimeErrors.length > DIAG_MAX_ERRORS) {
+        diagRuntimeErrors.splice(0, diagRuntimeErrors.length - DIAG_MAX_ERRORS);
+      }
+      syncDiagBadge();
+    } catch (_) {}
+  }
+
+  function onDiagWinError(ev) {
+    if (isCleanedUp) return;
+    try {
+      const msg = ev?.message || 'Script error';
+      const file = ev?.filename || '';
+      const loc = file ? `${file}:${ev?.lineno || 0}:${ev?.colno || 0}` : '';
+      recordDiagError('ERR_PAGE_RUNTIME', 'window.error', msg, ev?.error || null, { location: loc });
+    } catch (_) {}
+  }
+
+  function onDiagRejection(ev) {
+    if (isCleanedUp) return;
+    try {
+      const reason = ev?.reason;
+      const msg = reason && reason.message ? reason.message : String(reason || 'Unhandled promise rejection');
+      recordDiagError('ERR_PROMISE_REJECTION', 'unhandledrejection', msg, reason instanceof Error ? reason : null);
+    } catch (_) {}
+  }
+
+  function syncDiagBadge() {
+    if (!diagBtn) return;
+    const hasErr = diagRuntimeErrors.length > 0 || Boolean(lastDiagResult && lastDiagResult.issues.some((x) => x.severity === 'error'));
+    const hasWarn = Boolean(lastDiagResult && lastDiagResult.issues.some((x) => x.severity === 'warn'));
+    diagBtn.classList.toggle('has-diag-error', hasErr);
+    diagBtn.classList.toggle('has-diag-warn', !hasErr && hasWarn);
+  }
   let updateCheckTimer = null;
   let currentHotpatchSha = '';
   let currentHotpatchCodeSha256 = '';
@@ -1409,8 +1472,17 @@
     const { el, stageEl, sig } = item;
     if (!el || !stageEl || !el.isConnected) return false;
 
-    // 若之前处于镜像停泊态，先解除 clip-path 隐藏
-    if (isElParked(el)) unparkEl(el);
+    // 无论之前是否带停泊标记，直移前一律彻底清除停泊类/属性与内联 clip-path/pointer-events，防止盒内隐身或无法点击
+    if (isElParked(el) || el.hasAttribute('data-st-dock-parked') || el.classList.contains('st-dock-parked')) {
+      unparkEl(el);
+    }
+    el.removeAttribute('data-st-dock-parked');
+    el.classList.remove('st-dock-parked');
+    try {
+      if (el.style.getPropertyValue('clip-path') === 'inset(100%)') el.style.removeProperty('clip-path');
+      if (el.style.getPropertyValue('-webkit-clip-path') === 'inset(100%)') el.style.removeProperty('-webkit-clip-path');
+      if (el.style.getPropertyValue('pointer-events') === 'none') el.style.removeProperty('pointer-events');
+    } catch (_) {}
     const sObs = elementStyleObservers.get(el);
     if (sObs) {
       try { sObs.disconnect(); } catch (_) {}
@@ -2161,17 +2233,31 @@
     return Boolean(el && el.isConnected);
   }
 
+  function isExpandedDimensions(w, h) {
+    // 常规面板 (>180x120)、竖向展开工具栏/环形菜单 (>=44x200) 或横向展开条 (>=220x44)
+    if (w > 180 && h > 120) return true;
+    if (w >= 44 && h >= 200) return true;
+    if (w >= 220 && h >= 44 && h <= 160) return true;
+    return false;
+  }
+
   function hasLargeVisibleChild(node, depth = 0) {
-    if (!node || depth > 2 || !node.children || node.children.length === 0) return false;
+    if (!node || depth > 4) return false;
+    const childList = [];
+    if (node.children && node.children.length > 0) childList.push(...node.children);
+    if (node.shadowRoot && node.shadowRoot.children && node.shadowRoot.children.length > 0) {
+      childList.push(...node.shadowRoot.children);
+    }
+    if (childList.length === 0) return false;
     const { vw, vh } = getViewportSize();
-    for (const ch of node.children) {
+    for (const ch of childList) {
       if (ch.nodeType !== 1) continue;
       const cs = hostWin.getComputedStyle(ch);
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
       const r = ch.getBoundingClientRect();
-      const inViewport = r.right > 20 && r.left < vw - 20 && r.bottom > 20 && r.top < vh - 20;
-      if (r.width > 180 && r.height > 120 && inViewport) return true;
-      if (depth < 2 && hasLargeVisibleChild(ch, depth + 1)) return true;
+      const inViewport = r.right > 10 && r.left < vw - 10 && r.bottom > 10 && r.top < vh - 10;
+      if (inViewport && isExpandedDimensions(r.width, r.height)) return true;
+      if (depth < 4 && hasLargeVisibleChild(ch, depth + 1)) return true;
     }
     return false;
   }
@@ -2179,7 +2265,7 @@
   function isElementExpandedPanel(el) {
     try {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 180 && rect.height > 120) return true;
+      if (isExpandedDimensions(rect.width, rect.height)) return true;
       if (hasLargeVisibleChild(el, 0)) return true;
     } catch (_) {}
     return false;
@@ -2596,8 +2682,22 @@
       } catch (_) {}
     }
     if (el.tagName === 'BUTTON' || el.tagName === 'A') return el;
+    // 若容器自身已绑定显式点击回调或框架事件属性，直接触发容器本身，避免误点内部关闭/辅助小按钮
+    if (typeof el.onclick === 'function' || hasFrameworkClickProps(el)) return el;
     const innerBtn = el.querySelector('button:not([disabled]), a[href], [role="button"]');
-    if (innerBtn && isCandidateVisible(innerBtn)) return innerBtn;
+    if (innerBtn && isCandidateVisible(innerBtn)) {
+      try {
+        const elRect = el.getBoundingClientRect();
+        const btnRect = innerBtn.getBoundingClientRect();
+        const elArea = Math.max(1, elRect.width * elRect.height);
+        const btnArea = btnRect.width * btnRect.height;
+        const btnHint = `${innerBtn.id || ''} ${typeof innerBtn.className === 'string' ? innerBtn.className : ''} ${innerBtn.getAttribute('aria-label') || ''} ${innerBtn.title || ''} ${(innerBtn.textContent || '').trim()}`;
+        const isSecondarySmallBtn = btnArea / elArea < 0.45 && /(close|dismiss|hide|mute|remove|del|×|✕|✖)/i.test(btnHint);
+        if (!isSecondarySmallBtn) return innerBtn;
+      } catch (_) {
+        return innerBtn;
+      }
+    }
     return el;
   }
 
@@ -2642,10 +2742,14 @@
     return node.tagName === 'BUTTON' || node.tagName === 'A' || node.getAttribute?.('role') === 'button' || typeof node.onclick === 'function';
   }
 
-  function dispatchTapSequence(target, cx, cy) {
+  function dispatchTapSequence(target, cx, cy, ownerEl = null) {
     const isTouchEnv = ('ontouchstart' in hostWin) || ((hostWin.navigator?.maxTouchPoints || 0) > 0);
     const pType = isTouchEnv ? 'touch' : 'mouse';
     const baseOpts = { bubbles: true, cancelable: true, composed: true, view: hostWin, clientX: cx, clientY: cy, button: 0, detail: 1 };
+    const dispatched = [];
+    const checkEl = ownerEl || target;
+    const beforeExpanded = checkEl ? isElementExpandedPanel(checkEl) : false;
+    const beforeBodyChildCount = doc.body ? doc.body.children.length : 0;
 
     let pointerHandled = false;
     if (typeof hostWin.PointerEvent === 'function') {
@@ -2654,10 +2758,12 @@
           ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 1,
         });
         target.dispatchEvent(pd);
+        dispatched.push('pointerdown');
       } catch (_) {}
     }
 
     let touchHandled = false;
+    let touchTriggeredChange = false;
     if (isTouchEnv) {
       const touch = createTouchObj(target, cx, cy);
       if (touch && typeof hostWin.TouchEvent === 'function') {
@@ -2666,13 +2772,20 @@
             bubbles: true, cancelable: true, composed: true,
             touches: [touch], targetTouches: [touch], changedTouches: [touch],
           }));
+          dispatched.push('touchstart');
           const endEv = new hostWin.TouchEvent('touchend', {
             bubbles: true, cancelable: true, composed: true,
             touches: [], targetTouches: [], changedTouches: [touch],
           });
           const notPrevented = target.dispatchEvent(endEv);
+          dispatched.push('touchend');
           if (!notPrevented || endEv.defaultPrevented) {
             touchHandled = true;
+          }
+          const afterBodyChildCount = doc.body ? doc.body.children.length : 0;
+          const afterExpanded = checkEl ? isElementExpandedPanel(checkEl) : false;
+          if (afterBodyChildCount !== beforeBodyChildCount || afterExpanded !== beforeExpanded) {
+            touchTriggeredChange = true;
           }
         } catch (_) {}
       }
@@ -2684,49 +2797,62 @@
           ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 0,
         });
         const notPrevented = target.dispatchEvent(pu);
+        dispatched.push('pointerup');
         if (!notPrevented || pu.defaultPrevented) pointerHandled = true;
       } catch (_) {}
     }
 
-    // 完整派发 mousedown/mouseup/click（兼容移动端同样监听鼠标点击事件的酒馆插件）；仅在 touchend 已直接消费且无 click 监听特征时跳过
+    // 防止移动端 touchend 已触发展开/挂载弹窗后，紧接着派发 click 导致「打开瞬间又关闭」（双击反转）
     let clickPrevented = false;
-    if (!touchHandled || hasFrameworkClickProps(target)) {
-      try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); } catch (_) {}
-      try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); } catch (_) {}
+    if (!touchTriggeredChange && (!touchHandled || hasFrameworkClickProps(target))) {
+      try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); dispatched.push('mousedown'); } catch (_) {}
+      try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); dispatched.push('mouseup'); } catch (_) {}
       try {
         const clickEv = new hostWin.MouseEvent('click', baseOpts);
         const ok = target.dispatchEvent(clickEv);
+        dispatched.push('click');
         if (!ok || clickEv.defaultPrevented) clickPrevented = true;
       } catch (_) {
-        if (typeof target.click === 'function') target.click();
+        if (typeof target.click === 'function') {
+          target.click();
+          dispatched.push('el.click()');
+        }
       }
     }
-    return { clickPrevented };
+    return { clickPrevented, dispatched, touchHandled, touchTriggeredChange, pointerHandled };
+  }
+
+  function unlockPointerForDispatch(el) {
+    const prevPe = savedInlineClipMap.get(el);
+    try {
+      // 关键修复：必须同时移除 .st-dock-parked 与 data-st-dock-parked="1"，否则属性选择器 [data-st-dock-parked="1"] 仍会强制 pointer-events: none !important
+      el.classList.remove('st-dock-parked');
+      el.removeAttribute('data-st-dock-parked');
+      if (prevPe && prevPe.pe) {
+        el.style.setProperty('pointer-events', prevPe.pe, prevPe.pePrio);
+      } else {
+        el.style.removeProperty('pointer-events');
+      }
+      // 派发期间仅靠内联 clip-path 保持视觉隐身防闪烁，同时让 pointer-events 100% 恢复正常
+      el.style.setProperty('clip-path', 'inset(100%)', 'important');
+      el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+    } catch (_) {}
   }
 
   function triggerOriginalElement(item) {
     const el = item?.el;
     if (!el || !el.isConnected) return;
 
-    // 触发点击期间保持原悬浮球 clip-path 隐藏（getBoundingClientRect 与事件派发完全不受影响），彻底消除打开插件时的屏幕闪现！
-    // 仅在点击后检测到节点自身真正展开为大面板时，才由 checkPark 放行显示。
-
     let needSecondTap = false;
     let target = el;
     let cx = 20;
     let cy = 20;
+    const errCountBefore = diagRuntimeErrors.length;
+    const expandedBefore = isElementExpandedPanel(el);
+    let dispatchMeta = null;
 
-    // 派发点击期间临时恢复 pointer-events（保持 clip-path 隐藏防闪烁），确保插件内部点击判定 100% 生效
     item.isDispatchingClick = true;
-    const prevPe = savedInlineClipMap.get(el);
-    try {
-      if (prevPe && prevPe.pe) {
-        el.style.setProperty('pointer-events', prevPe.pe, prevPe.pePrio);
-      } else {
-        el.style.removeProperty('pointer-events');
-      }
-      el.classList.remove('st-dock-parked');
-    } catch (_) {}
+    unlockPointerForDispatch(el);
 
     try {
       const beforeSleep = snapshotEdgeSleepState(el);
@@ -2762,16 +2888,17 @@
         } catch (_) {}
       }
 
-      const { clickPrevented } = dispatchTapSequence(target, cx, cy);
+      dispatchMeta = dispatchTapSequence(target, cx, cy, el);
 
-      if (beforeSleep.isEdgeSleeping && clickPrevented) {
+      if (beforeSleep.isEdgeSleeping && dispatchMeta.clickPrevented) {
         const afterSleep = snapshotEdgeSleepState(el);
         if (afterSleep.sig !== beforeSleep.sig) {
           needSecondTap = true;
         }
       }
+    } catch (err) {
+      recordDiagError('ERR_TRIGGER_DISPATCH', 'triggerOriginalElement', `触发悬浮窗 ${item.sig} 失败`, err, { sig: item.sig });
     } finally {
-      item.isDispatchingClick = false;
       const checkPark = () => {
         if (isCleanedUp || !el.isConnected) return;
         if (isElementExpandedPanel(el)) {
@@ -2783,27 +2910,45 @@
           parkEl(el);
         }
       };
-      // 同步立即判定一次：若点击同步展开了面板立刻放行（0ms 无闪烁），否则恢复停泊并在 80/260/560ms 复检异步展开
-      if (isElementExpandedPanel(el)) {
-        item.expandedOpen = true;
-        item.collapseMissCount = 0;
-        item.expandGraceUntil = Date.now() + 900;
-        unparkEl(el);
-      } else {
-        parkEl(el);
-      }
+
       const finishParking = () => {
+        item.isDispatchingClick = false;
+        if (isElementExpandedPanel(el)) {
+          item.expandedOpen = true;
+          item.collapseMissCount = 0;
+          item.expandGraceUntil = Date.now() + 900;
+          unparkEl(el);
+        } else {
+          parkEl(el);
+        }
         setManagedTimeout(checkPark, 80);
         setManagedTimeout(checkPark, 260);
         setManagedTimeout(checkPark, 560);
       };
 
+      item.lastTriggerTrace = {
+        time: new Date().toISOString(),
+        mode: item.dockMode,
+        targetTag: target?.tagName || '',
+        targetId: target?.id || '',
+        coords: [Math.round(cx), Math.round(cy)],
+        dispatched: dispatchMeta?.dispatched || [],
+        needSecondTap,
+        expandedBefore,
+        expandedAfter: isElementExpandedPanel(el),
+        newRuntimeErrors: diagRuntimeErrors.length - errCountBefore,
+      };
+
       if (needSecondTap) {
+        // 二次唤醒点击期间同样保持 isDispatchingClick 与 pointer-events 解锁状态
         setManagedTimeout(() => {
           if (!isCleanedUp && el.isConnected) {
             try {
-              dispatchTapSequence(target, cx, cy);
-            } catch (_) {}
+              unlockPointerForDispatch(el);
+              dispatchTapSequence(target, cx, cy, el);
+            } catch (err) {
+              recordDiagError('ERR_TRIGGER_SECOND_TAP', 'triggerOriginalElement', `二次唤醒 ${item.sig} 失败`, err, { sig: item.sig });
+            }
           }
           finishParking();
         }, 30);
@@ -3328,6 +3473,170 @@
       .st-dock-btn:hover { background: var(--dock-tile-hover); }
       .st-dock-btn:active { transform: scale(0.92); }
       .st-dock-btn.is-active { background: var(--dock-accent); color: #fff; }
+      .st-dock-btn[data-action="diagnostics"] { position: relative; }
+      .st-dock-btn[data-action="diagnostics"]::after {
+        content: "";
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        opacity: 0;
+        transform: scale(0.5);
+        transition: opacity 0.2s ease, transform 0.2s ease;
+        pointer-events: none;
+      }
+      .st-dock-btn[data-action="diagnostics"].has-diag-error::after {
+        background: #ef4444;
+        box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28);
+        opacity: 1;
+        transform: scale(1);
+      }
+      .st-dock-btn[data-action="diagnostics"].has-diag-warn::after {
+        background: #f59e0b;
+        box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
+        opacity: 1;
+        transform: scale(1);
+      }
+      .st-diag-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .st-diag-summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 9px 11px;
+        border-radius: 12px;
+        background: var(--dock-tile-bg);
+        border: 1px solid var(--dock-border-soft);
+        font-size: 12px;
+      }
+      .st-diag-summary-stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      .st-diag-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .st-diag-pill.is-error { background: rgba(239, 68, 68, 0.16); color: #dc2626; }
+      .st-diag-pill.is-warn { background: rgba(245, 158, 11, 0.18); color: #b45309; }
+      .st-diag-pill.is-ok { background: rgba(16, 185, 129, 0.16); color: #059669; }
+      #${ROOT_ID}[data-theme="dark"] .st-diag-pill.is-error { color: #fca5a5; }
+      #${ROOT_ID}[data-theme="dark"] .st-diag-pill.is-warn { color: #fcd34d; }
+      #${ROOT_ID}[data-theme="dark"] .st-diag-pill.is-ok { color: #6ee7b7; }
+      .st-diag-actions-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .st-diag-issue-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .st-diag-card {
+        padding: 9px 10px;
+        border-radius: 12px;
+        background: var(--dock-tile-bg);
+        border: 1px solid var(--dock-border-soft);
+        border-left: 3px solid var(--dock-accent);
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        font-size: 11.5px;
+        line-height: 1.5;
+      }
+      .st-diag-card.is-error { border-left-color: #ef4444; }
+      .st-diag-card.is-warn { border-left-color: #f59e0b; }
+      .st-diag-card.is-info { border-left-color: #3b82f6; }
+      .st-diag-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-weight: 600;
+      }
+      .st-diag-code-badge {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 10px;
+        padding: 1px 6px;
+        border-radius: 6px;
+        background: rgba(120, 120, 130, 0.14);
+        color: var(--dock-text-muted);
+      }
+      .st-diag-card-sol {
+        padding: 5px 8px;
+        border-radius: 8px;
+        background: var(--dock-accent-soft);
+        color: var(--dock-text);
+      }
+      .st-diag-snippet {
+        margin: 0;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: rgba(15, 23, 42, 0.86);
+        color: #e2e8f0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 10.5px;
+        line-height: 1.45;
+        overflow-x: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+      .st-diag-test-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .st-diag-test-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 6px 9px;
+        border-radius: 10px;
+        background: var(--dock-tile-bg);
+        border: 1px solid var(--dock-border-soft);
+        font-size: 11.5px;
+      }
+      .st-diag-test-meta {
+        min-width: 0;
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .st-diag-report-box {
+        width: 100%;
+        min-height: 120px;
+        max-height: 190px;
+        padding: 8px;
+        border-radius: 10px;
+        border: 1px solid var(--dock-border-soft);
+        background: rgba(15, 23, 42, 0.88);
+        color: #e2e8f0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 10.5px;
+        line-height: 1.45;
+        resize: vertical;
+        box-sizing: border-box;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
 
       .st-dock-folders {
         display: flex;
@@ -3840,6 +4149,13 @@
               <line x1="12" y1="2" x2="12" y2="22"></line>
             </svg>
           </button>
+          <button type="button" class="st-dock-btn" data-action="diagnostics" title="错误扫描与冲突诊断">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+          </button>
           <button type="button" class="st-dock-btn" data-action="appearance" title="毛玻璃质感与外观美化">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle>
@@ -3863,6 +4179,7 @@
       <div class="st-dock-subview" data-view="appearance"></div>
       <div class="st-dock-subview" data-view="item-editor"></div>
       <div class="st-dock-subview" data-view="updates"></div>
+      <div class="st-dock-subview" data-view="diagnostics"></div>
       <div class="st-dock-released-bar">
         <span class="st-dock-released-text">已移出 0 项</span>
         <button type="button" class="st-dock-reclaim-btn">全部收回</button>
@@ -3891,6 +4208,8 @@
     settingsViewEl = panelEl.querySelector('[data-view="appearance"]');
     itemEditorEl = panelEl.querySelector('[data-view="item-editor"]');
     updatesViewEl = panelEl.querySelector('[data-view="updates"]');
+    diagViewEl = panelEl.querySelector('[data-view="diagnostics"]');
+    diagBtn = panelEl.querySelector('[data-action="diagnostics"]');
     verPillBtn = panelEl.querySelector('.st-dock-ver-pill');
     releasedBarEl = panelEl.querySelector('.st-dock-released-bar');
     releasedTextEl = panelEl.querySelector('.st-dock-released-text');
@@ -3920,7 +4239,7 @@
   function updateReleasedBar() {
     if (!releasedBarEl || !releasedTextEl) return;
     const n = state.ignored.length;
-    const showMain = !isSettingsOpen && !editingSig;
+    const showMain = !isSettingsOpen && !isUpdatesOpen && !isDiagOpen && !editingSig;
     releasedBarEl.classList.toggle('is-visible', showMain && n > 0);
     if (n > 0) {
       releasedTextEl.textContent = `已手动移出 ${n} 个悬浮窗`;
@@ -4498,13 +4817,613 @@
     });
   }
 
+
+  // ==================== v2.0.5 内置错误扫描与冲突诊断引擎 ====================
+
+  function describeElSnapshot(el) {
+    if (!el || el.nodeType !== 1) return { connected: false };
+    let cs = null;
+    let rect = { width: 0, height: 0, left: 0, top: 0 };
+    try { cs = hostWin.getComputedStyle(el); } catch (_) {}
+    try { rect = el.getBoundingClientRect(); } catch (_) {}
+    const cls = typeof el.className === 'string' ? el.className.trim().slice(0, 120) : '';
+    const parent = el.parentElement;
+    return {
+      connected: Boolean(el.isConnected),
+      tag: el.tagName,
+      id: el.id || '',
+      className: cls,
+      parentTag: parent ? `${parent.tagName}${parent.id ? '#' + parent.id : ''}` : '',
+      inShadow: Boolean(el.getRootNode && el.getRootNode() !== doc),
+      attrs: {
+        parked: el.getAttribute('data-st-dock-parked'),
+        open: el.getAttribute('data-st-dock-open'),
+        reparented: el.getAttribute('data-st-dock-reparented'),
+      },
+      rect: {
+        w: Math.round(rect.width || 0),
+        h: Math.round(rect.height || 0),
+        x: Math.round(rect.left || 0),
+        y: Math.round(rect.top || 0),
+      },
+      computed: cs ? {
+        display: cs.display,
+        visibility: cs.visibility,
+        opacity: cs.opacity,
+        position: cs.position,
+        pointerEvents: cs.pointerEvents,
+        clipPath: cs.clipPath || cs.webkitClipPath || '',
+        zIndex: cs.zIndex,
+      } : null,
+    };
+  }
+
+  function runDiagnosticScan() {
+    const issues = [];
+    const itemsSummary = [];
+    const { vw, vh } = getViewportSize();
+
+    // 1. 逐项扫描已收纳悬浮窗
+    for (const [sig, item] of dockedItems.entries()) {
+      const el = item.el;
+      const label = item.labelEl?.textContent || sig;
+      const snap = describeElSnapshot(el);
+      itemsSummary.push({
+        sig,
+        label,
+        dockMode: item.dockMode,
+        userMode: state.itemModes?.[sig] || 'auto',
+        expandedOpen: Boolean(item.expandedOpen),
+        lastTriggerTrace: item.lastTriggerTrace || null,
+        snapshot: snap,
+      });
+
+      if (!el || !el.isConnected) {
+        issues.push({
+          severity: 'error',
+          code: 'ERR_NODE_DISCONNECTED',
+          title: `「${label}」原 DOM 节点已从页面脱落`,
+          sig,
+          targetName: label,
+          reason: '原插件可能已卸载、重绘重建了节点或发生崩溃，导致收纳盒持有的节点引用失效。',
+          solution: '点击下方「一键修复」清理并重新扫描，或刷新页面后重新收纳。',
+          fixAction: 'rescan-item',
+          snippet: JSON.stringify({ sig, dockMode: item.dockMode, snapshot: snap }, null, 2),
+        });
+        continue;
+      }
+
+      if (item.dockMode === 'reparent') {
+        const inStage = Boolean(item.stageEl && item.stageEl.contains(el));
+        if (!inStage) {
+          issues.push({
+            severity: 'error',
+            code: 'ERR_REPARENT_DETACHED',
+            title: `「${label}」原生直移节点已脱离收纳槽位`,
+            sig,
+            targetName: label,
+            reason: '该悬浮窗处于「原生直移」模式，但脚本后续将其移回了别处或重建了节点，导致盒内槽位为空且点击失效。',
+            solution: '点击「一键修复」将其切换为更稳定的「镜像代理」模式，或在单项编辑「✎」中切换模式。',
+            fixAction: 'switch-mirror',
+            snippet: JSON.stringify({ sig, dockMode: 'reparent', inStage, snapshot: snap }, null, 2),
+          });
+        }
+
+        const clipVal = String(snap.computed?.clipPath || '');
+        if (clipVal.includes('100%') || snap.attrs.parked === '1' || snap.computed?.pointerEvents === 'none') {
+          issues.push({
+            severity: 'error',
+            code: 'ERR_PREHIDE_CLIP_CONFLICT',
+            title: `「${label}」在原生直移模式下被隐藏/禁点样式锁死`,
+            sig,
+            targetName: label,
+            reason: '检测到该直移节点仍带有 clip-path: inset(100%) 或 pointer-events: none（通常由预隐藏 CSS 或残留停泊属性引起），导致盒内看不见或点不动。',
+            solution: '点击「一键修复」立即刷新预隐藏规则并解除该节点的停泊样式锁定。',
+            fixAction: 'fix-reparent-clip',
+            snippet: JSON.stringify({
+              sig,
+              clipPath: snap.computed?.clipPath,
+              pointerEvents: snap.computed?.pointerEvents,
+              attrs: snap.attrs,
+              preHideCssRule: el.id ? `#${el.id}` : '(no id)',
+            }, null, 2),
+          });
+        }
+
+        if (hasFrameworkVdomMarker(el) || snap.inShadow) {
+          issues.push({
+            severity: 'error',
+            code: 'ERR_VDOM_REPARENT_RISK',
+            title: `「${label}」属于前端框架/ShadowDOM 节点但启用了原生直移`,
+            sig,
+            targetName: label,
+            reason: 'React / Vue / Svelte / Lit / Web Component 或 Shadow DOM 节点被移动 DOM 父容器后，极易引发框架 removeChild 崩溃、事件失效或样式丢失。',
+            solution: '强烈建议点击「一键修复」将其切换为「镜像代理」模式。',
+            fixAction: 'switch-mirror',
+            snippet: JSON.stringify({ sig, inShadow: snap.inShadow, vdom: true, snapshot: snap }, null, 2),
+          });
+        }
+
+        if (hasEmbeddedPopupOrPanel(el)) {
+          issues.push({
+            severity: 'warn',
+            code: 'ERR_EMBEDDED_PANEL_CLIPPED',
+            title: `「${label}」包含内嵌面板，原生直移可能裁切弹窗`,
+            sig,
+            targetName: label,
+            reason: '该悬浮球内部直接挂载了面板/抽屉/弹窗子元素，放在 46×46px 的直移槽位中展开时会被 overflow: hidden 或收起后的收纳盒遮挡。',
+            solution: '点击「一键修复」切换为「镜像代理」模式，让弹窗在原页面完整展开。',
+            fixAction: 'switch-mirror',
+            snippet: JSON.stringify({ sig, childrenCount: el.children?.length || 0, snapshot: snap }, null, 2),
+          });
+        }
+      } else {
+        // mirror 模式检查
+        if (item.expandedOpen && (snap.attrs.parked === '1' || snap.computed?.pointerEvents === 'none')) {
+          issues.push({
+            severity: 'error',
+            code: 'ERR_PARKED_POINTER_LOCK',
+            title: `「${label}」已展开但仍被停泊样式锁死`,
+            sig,
+            targetName: label,
+            reason: '插件面板已展开，但节点仍残留 data-st-dock-parked="1" 或 pointer-events: none，导致面板不可见或无法操作。',
+            solution: '点击「一键修复」强制解除停泊状态（unpark），若仍异常建议移出收纳盒或切换模式。',
+            fixAction: 'unpark-item',
+            snippet: JSON.stringify({ sig, expandedOpen: item.expandedOpen, snapshot: snap }, null, 2),
+          });
+        }
+
+        if (snap.computed?.display === 'none' && !item.expandedOpen) {
+          issues.push({
+            severity: 'warn',
+            code: 'WARN_ORIGINAL_DISPLAY_NONE',
+            title: `「${label}」原节点当前为 display: none`,
+            sig,
+            targetName: label,
+            reason: '原悬浮球自身处于 display: none 状态（可能是原插件已把球藏起，或仅在特定聊天界面显示），镜像点击可能无反应。',
+            solution: '检查原插件是否在扩展设置中被关闭，或点击「测试点击」验证是否可唤醒。',
+            fixAction: null,
+            snippet: JSON.stringify({ sig, snapshot: snap }, null, 2),
+          });
+        }
+
+        const innerBtn = el.tagName !== 'BUTTON' && el.tagName !== 'A'
+          ? el.querySelector?.('button:not([disabled]), a[href], [role="button"]')
+          : null;
+        if (innerBtn && (el.children?.length || 0) > 1) {
+          issues.push({
+            severity: 'info',
+            code: 'INFO_MULTI_INTERACTIVE_CHILDREN',
+            title: `「${label}」内部存在多个交互子元素`,
+            sig,
+            targetName: label,
+            reason: '镜像代理点击时需要猜测触发外层容器还是内部按钮，若点击后触发了错误功能（如静音/关闭而非打开面板），建议改用原生直移或移出单独使用。',
+            solution: '如果此悬浮窗点开效果不对，点下方「切换直移」或点「移出恢复」单独放回桌面。',
+            fixAction: 'switch-reparent',
+            snippet: JSON.stringify({
+              sig,
+              outerTag: el.tagName,
+              innerBtnTag: innerBtn.tagName,
+              innerBtnId: innerBtn.id || '',
+              innerBtnClass: typeof innerBtn.className === 'string' ? innerBtn.className : '',
+            }, null, 2),
+          });
+        }
+      }
+
+      if (item.lastTriggerTrace && item.lastTriggerTrace.liveTestNoResponse) {
+        issues.push({
+          severity: 'error',
+          code: 'ERR_CLICK_NO_VISIBLE_RESPONSE',
+          title: `「${label}」实时点击测试未检测到界面响应`,
+          sig,
+          targetName: label,
+          reason: `在当前「${item.dockMode === 'reparent' ? '原生直移' : '镜像代理'}」模式下触发点击后，380ms 内原节点未展开且页面未出现新弹窗，极可能是事件监听类型不兼容或冲突。`,
+          solution: `建议点击「一键切换模式」改用「${item.dockMode === 'reparent' ? '镜像代理' : '原生直移'}」再测一次；若两种模式均无响应，请点击「移出恢复」并将下方错误报告复制提交给开发者。`,
+          fixAction: item.dockMode === 'reparent' ? 'switch-mirror' : 'switch-reparent',
+          snippet: JSON.stringify({ sig, trace: item.lastTriggerTrace, snapshot: snap }, null, 2),
+        });
+      }
+    }
+
+    // 2. 检测第三方收纳盒共存冲突
+    const conflictBoxes = [];
+    for (const sel of ['.edge-panel-root', '#capture-mode-overlay', '#st-dock-manager', '.floating-dock-root']) {
+      try {
+        const found = doc.querySelector(sel);
+        if (found && found.id !== ROOT_ID) conflictBoxes.push(sel);
+      } catch (_) {}
+    }
+    if (conflictBoxes.length > 0) {
+      issues.push({
+        severity: 'warn',
+        code: 'ERR_THIRD_PARTY_DOCK_CONFLICT',
+        title: `检测到其他悬浮收纳插件共存 (${conflictBoxes.join(', ')})`,
+        sig: '',
+        targetName: '全局环境',
+        reason: '多个悬浮窗收纳插件同时抢夺/隐藏同一个悬浮球 DOM，会导致悬浮窗闪烁、失灵或消失。',
+        solution: '建议只保留一个悬浮窗收纳扩展，或在另一个收纳插件中将冲突悬浮窗加入白名单/忽略。',
+        fixAction: null,
+        snippet: JSON.stringify({ conflictSelectors: conflictBoxes }, null, 2),
+      });
+    }
+
+    // 3. 检测已记住但未能恢复的悬浮窗
+    const missingSaved = [];
+    for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
+      if (state.ignored.includes(sig) || dockedItems.has(sig)) continue;
+      missingSaved.push({ sig, label: state.customLabels[sig] || fp?.label || sig, elementId: fp?.elementId || '' });
+    }
+    if (missingSaved.length > 0) {
+      issues.push({
+        severity: 'info',
+        code: 'ERR_RESTORE_MISSING',
+        title: `有 ${missingSaved.length} 个已记住的悬浮窗当前未在页面找到`,
+        sig: missingSaved[0].sig,
+        targetName: missingSaved.map((m) => m.label).slice(0, 3).join('、'),
+        reason: '对应扩展可能尚未加载完成、已被禁用，或更新后修改了 DOM ID/类名导致指纹失配。',
+        solution: '如果该扩展仍在屏幕外显示，请点顶部「+」手动重新拾取一次即可更新指纹。',
+        fixAction: null,
+        snippet: JSON.stringify(missingSaved.slice(0, 8), null, 2),
+      });
+    }
+
+    // 4. 汇总捕获到的运行时异常
+    if (diagRuntimeErrors.length > 0) {
+      const recent = diagRuntimeErrors.slice(-5).reverse();
+      issues.push({
+        severity: 'error',
+        code: 'ERR_RUNTIME_EXCEPTION',
+        title: `捕获到 ${diagRuntimeErrors.length} 条页面/脚本运行时报错`,
+        sig: '',
+        targetName: recent[0].scope,
+        reason: `最新错误：${recent[0].message}`,
+        solution: '请复制下方完整错误报告（含错误堆栈），提交给「玻璃收纳盒」或报错脚本的开发者排查。',
+        fixAction: null,
+        snippet: recent.map((e) => `[${e.time}] (${e.code} @ ${e.scope}) ${e.message}${e.extra?.location ? ' @ ' + e.extra.location : ''}${e.stack ? '\n' + e.stack : ''}`).join('\n---\n'),
+      });
+    }
+
+    const result = {
+      scannedAt: new Date().toISOString(),
+      version: SCRIPT_VERSION,
+      env: {
+        userAgent: hostWin.navigator?.userAgent || '',
+        viewport: `${vw}x${vh}`,
+        isTouch: ('ontouchstart' in hostWin) || ((hostWin.navigator?.maxTouchPoints || 0) > 0),
+        dockedCount: dockedItems.size,
+        rememberedCount: Object.keys(state.savedBalls || {}).length,
+        releasedCount: releasedElements.size,
+        rememberOnlyMode: state.rememberOnlyMode !== false,
+      },
+      issues,
+      itemsSummary,
+      runtimeErrors: diagRuntimeErrors.slice(-10),
+    };
+    lastDiagResult = result;
+    syncDiagBadge();
+    return result;
+  }
+
+  function applyDiagnosticFix(issue) {
+    if (!issue || !issue.fixAction) return false;
+    const item = issue.sig ? dockedItems.get(issue.sig) : null;
+    try {
+      if (issue.fixAction === 'switch-mirror' && item) {
+        switchItemDockMode(item, 'mirror');
+        if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
+        return true;
+      }
+      if (issue.fixAction === 'switch-reparent' && item) {
+        switchItemDockMode(item, 'reparent');
+        if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
+        return true;
+      }
+      if (issue.fixAction === 'fix-reparent-clip' && item && item.el) {
+        updatePreHideStyles();
+        unparkEl(item.el);
+        item.el.removeAttribute('data-st-dock-parked');
+        item.el.classList.remove('st-dock-parked');
+        item.el.style.removeProperty('clip-path');
+        item.el.style.removeProperty('-webkit-clip-path');
+        item.el.style.removeProperty('pointer-events');
+        return true;
+      }
+      if (issue.fixAction === 'unpark-item' && item && item.el) {
+        unparkEl(item.el);
+        return true;
+      }
+      if (issue.fixAction === 'rescan-item') {
+        pruneDeadItems();
+        restoreRememberedBalls();
+        scanFloatingElements();
+        return true;
+      }
+    } catch (err) {
+      recordDiagError('ERR_AUTO_FIX_FAILED', 'applyDiagnosticFix', `自动修复 ${issue.code} 失败`, err, { sig: issue.sig });
+    }
+    return false;
+  }
+
+  function snapshotVisibleOverlays() {
+    const set = new Set();
+    try {
+      const nodes = doc.querySelectorAll('body > *, #movingDivs > *, [role="dialog"], [aria-modal="true"]');
+      for (const n of nodes) {
+        if (!n || n.id === ROOT_ID) continue;
+        const cs = hostWin.getComputedStyle(n);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+        const r = n.getBoundingClientRect();
+        if (r.width > 120 && r.height > 80) set.add(n);
+      }
+    } catch (_) {}
+    return set;
+  }
+
+  function testDockedItemTrigger(sig, onDone) {
+    const item = dockedItems.get(sig);
+    if (!item || !item.el || !item.el.isConnected) {
+      if (typeof onDone === 'function') onDone({ ok: false, reason: '节点已脱落' });
+      return;
+    }
+    const beforeOverlays = snapshotVisibleOverlays();
+    const beforeExpanded = isElementExpandedPanel(item.el);
+    const errBefore = diagRuntimeErrors.length;
+
+    try {
+      if (item.dockMode === 'reparent') {
+        const t = resolveClickTarget(item.el);
+        const r = t.getBoundingClientRect();
+        dispatchTapSequence(t, r.left + r.width / 2 || 20, r.top + r.height / 2 || 20, item.el);
+      } else {
+        triggerOriginalElement(item);
+      }
+    } catch (err) {
+      recordDiagError('ERR_LIVE_TEST_CLICK', 'testDockedItemTrigger', `测试触发 ${sig} 异常`, err, { sig });
+    }
+
+    setManagedTimeout(() => {
+      const afterOverlays = snapshotVisibleOverlays();
+      let newOverlayCount = 0;
+      for (const n of afterOverlays) {
+        if (!beforeOverlays.has(n)) newOverlayCount++;
+      }
+      const afterExpanded = item.el && item.el.isConnected ? isElementExpandedPanel(item.el) : false;
+      const newErrs = diagRuntimeErrors.length - errBefore;
+      const responded = newOverlayCount > 0 || afterExpanded !== beforeExpanded;
+      item.lastTriggerTrace = {
+        ...(item.lastTriggerTrace || {}),
+        time: new Date().toISOString(),
+        mode: item.dockMode,
+        newOverlayCount,
+        expandedChanged: afterExpanded !== beforeExpanded,
+        newRuntimeErrors: newErrs,
+        liveTestNoResponse: !responded,
+      };
+      if (typeof onDone === 'function') {
+        onDone({ ok: responded, newOverlayCount, expandedChanged: afterExpanded !== beforeExpanded, newErrs });
+      }
+    }, 380);
+  }
+
+  function buildDiagnosticReportText(res) {
+    const r = res || runDiagnosticScan();
+    const lines = [
+      `### 玻璃收纳盒诊断报告 (Glass Storage Box v${r.version})`,
+      `- 扫描时间：${r.scannedAt}`,
+      `- 运行环境：视口 ${r.env.viewport} | 触控 ${r.env.isTouch ? '是' : '否'} | 已收纳 ${r.env.dockedCount} 项 | 已记住 ${r.env.rememberedCount} 项`,
+      `- UA：${r.env.userAgent}`,
+      '',
+      `#### 一、扫描发现的问题（共 ${r.issues.length} 项）`,
+    ];
+    if (r.issues.length === 0) {
+      lines.push('- 未发现结构性冲突或异常。若某个悬浮窗仍打不开，请使用诊断页的「测试点击」或尝试切换「原生直移 / 镜像代理」。');
+    } else {
+      r.issues.forEach((it, idx) => {
+        lines.push(`${idx + 1}. **[${it.severity.toUpperCase()}][${it.code}]** ${it.title}`);
+        lines.push(`   - 原因：${it.reason}`);
+        lines.push(`   - 建议方案：${it.solution}`);
+      });
+    }
+    lines.push('', '#### 二、错误代码与节点快照（请完整复制提交给开发者）', '```json');
+    const payload = {
+      version: r.version,
+      env: r.env,
+      issues: r.issues.map((it) => ({
+        severity: it.severity,
+        code: it.code,
+        sig: it.sig,
+        title: it.title,
+        snippet: it.snippet,
+      })),
+      dockedItems: r.itemsSummary.map((it) => ({
+        sig: it.sig,
+        label: it.label,
+        dockMode: it.dockMode,
+        userMode: it.userMode,
+        lastTriggerTrace: it.lastTriggerTrace,
+        snapshot: it.snapshot,
+      })),
+      runtimeErrors: r.runtimeErrors,
+    };
+    lines.push(JSON.stringify(payload, null, 2));
+    lines.push('```');
+    return lines.join('\n');
+  }
+
+  function copyTextToClipboard(text) {
+    if (hostWin.navigator?.clipboard && typeof hostWin.navigator.clipboard.writeText === 'function') {
+      return hostWin.navigator.clipboard.writeText(text).then(() => true).catch(() => fallbackCopy(text));
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+
+  function fallbackCopy(text) {
+    try {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      doc.body.appendChild(ta);
+      ta.select();
+      const ok = doc.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderDiagnosticsPanel() {
+    if (!diagViewEl) return;
+    const res = runDiagnosticScan();
+    const errCount = res.issues.filter((i) => i.severity === 'error').length;
+    const warnCount = res.issues.filter((i) => i.severity === 'warn').length;
+    const fixableIssues = res.issues.filter((i) => Boolean(i.fixAction));
+    const reportText = buildDiagnosticReportText(res);
+
+    diagViewEl.innerHTML = `
+      <div class="st-diag-wrap">
+        <div class="st-diag-summary">
+          <div class="st-diag-summary-stats">
+            ${errCount > 0 ? `<span class="st-diag-pill is-error">异常 ${errCount}</span>` : ''}
+            ${warnCount > 0 ? `<span class="st-diag-pill is-warn">警告 ${warnCount}</span>` : ''}
+            ${errCount === 0 && warnCount === 0 ? `<span class="st-diag-pill is-ok">状态健康</span>` : ''}
+            <span style="opacity:0.72;">共检 ${res.env.dockedCount} 个悬浮窗</span>
+          </div>
+          <button type="button" class="st-dock-ghost-btn" data-diag-action="rescan" style="padding:4px 9px;font-size:11px;">重新扫描</button>
+        </div>
+
+        <div class="st-diag-actions-row">
+          ${fixableIssues.length > 0 ? `<button type="button" class="st-dock-primary-btn" data-diag-action="fix-all" style="flex:1;">一键修复 (${fixableIssues.length})</button>` : ''}
+          <button type="button" class="st-dock-ghost-btn" data-diag-action="copy-report" style="flex:1;">复制错误报告给开发者</button>
+        </div>
+
+        <div class="st-dock-field">
+          <span class="st-dock-field-label">扫描结果与解决方案</span>
+          <div class="st-diag-issue-list">
+            ${res.issues.length === 0 ? `
+              <div class="st-diag-card is-info">
+                <div class="st-diag-card-head"><span>未发现明显代码或样式冲突</span></div>
+                <div>如果仍有某个悬浮窗收入盒子后点不开，请在下方列表点击对应项的「测试点击」，系统将追踪真实点击链路并生成排查代码。</div>
+              </div>
+            ` : res.issues.map((it, idx) => `
+              <div class="st-diag-card is-${it.severity}">
+                <div class="st-diag-card-head">
+                  <span>${escapeHtml(it.title)}</span>
+                  <span class="st-diag-code-badge">${escapeHtml(it.code)}</span>
+                </div>
+                <div><strong>问题原因：</strong>${escapeHtml(it.reason)}</div>
+                <div class="st-diag-card-sol"><strong>解决方法：</strong>${escapeHtml(it.solution)}</div>
+                ${it.snippet ? `<pre class="st-diag-snippet">${escapeHtml(it.snippet)}</pre>` : ''}
+                ${it.fixAction ? `<div><button type="button" class="st-chip-btn is-active" data-diag-fix-idx="${idx}">一键修复此项</button></div>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        ${res.itemsSummary.length > 0 ? `
+          <div class="st-dock-field">
+            <span class="st-dock-field-label">单项实时点击测试（排查「点不动/无响应」）</span>
+            <div class="st-diag-test-list">
+              ${res.itemsSummary.map((it) => `
+                <div class="st-diag-test-row">
+                  <div class="st-diag-test-meta" title="${escapeAttr(it.sig)}">
+                    <strong>${escapeHtml(it.label)}</strong>
+                    <span style="opacity:0.65;"> · ${it.dockMode === 'reparent' ? '原生直移' : '镜像代理'}</span>
+                    ${it.lastTriggerTrace?.liveTestNoResponse ? '<span style="color:#ef4444;font-weight:600;"> · 未响应</span>' : ''}
+                  </div>
+                  <button type="button" class="st-chip-btn" data-diag-test-sig="${escapeAttr(it.sig)}">测试点击</button>
+                  <button type="button" class="st-chip-btn" data-diag-toggle-sig="${escapeAttr(it.sig)}">切模式</button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="st-dock-field">
+          <span class="st-dock-field-label">开发者排查代码（可直接复制贴到 GitHub Issue）</span>
+          <textarea class="st-diag-report-box" readonly data-diag-report-box>${escapeHtml(reportText)}</textarea>
+        </div>
+
+        <div class="st-dock-field-row">
+          <button type="button" class="st-dock-ghost-btn" data-diag-action="clear-errors">清空错误日志</button>
+          <button type="button" class="st-dock-primary-btn" data-diag-action="back">返回收纳盒</button>
+        </div>
+      </div>
+    `;
+
+    diagViewEl.querySelector('[data-diag-action="rescan"]')?.addEventListener('click', () => {
+      renderDiagnosticsPanel();
+    });
+    diagViewEl.querySelector('[data-diag-action="back"]')?.addEventListener('click', () => {
+      switchSubView(null);
+    });
+    diagViewEl.querySelector('[data-diag-action="clear-errors"]')?.addEventListener('click', () => {
+      diagRuntimeErrors.length = 0;
+      for (const item of dockedItems.values()) {
+        if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
+      }
+      renderDiagnosticsPanel();
+    });
+    diagViewEl.querySelector('[data-diag-action="fix-all"]')?.addEventListener('click', () => {
+      for (const issue of fixableIssues) {
+        applyDiagnosticFix(issue);
+      }
+      renderDiagnosticsPanel();
+    });
+    diagViewEl.querySelector('[data-diag-action="copy-report"]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const box = diagViewEl.querySelector('[data-diag-report-box]');
+      const ok = await copyTextToClipboard(box ? box.value : reportText);
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = ok ? '已复制诊断报告 ✓' : '复制失败，请手动全选文本框';
+        setManagedTimeout(() => { if (btn.isConnected) btn.textContent = orig; }, 2200);
+      }
+    });
+    diagViewEl.querySelectorAll('[data-diag-fix-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.diagFixIdx);
+        const issue = res.issues[idx];
+        if (issue) {
+          applyDiagnosticFix(issue);
+          renderDiagnosticsPanel();
+        }
+      });
+    });
+    diagViewEl.querySelectorAll('[data-diag-test-sig]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sig = btn.dataset.diagTestSig;
+        btn.disabled = true;
+        btn.textContent = '测试中...';
+        testDockedItemTrigger(sig, () => {
+          if (isDiagOpen) renderDiagnosticsPanel();
+        });
+      });
+    });
+    diagViewEl.querySelectorAll('[data-diag-toggle-sig]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sig = btn.dataset.diagToggleSig;
+        const item = dockedItems.get(sig);
+        if (item) {
+          switchItemDockMode(item, item.dockMode === 'reparent' ? 'mirror' : 'reparent');
+          if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
+          renderDiagnosticsPanel();
+        }
+      });
+    });
+  }
+
   function switchSubView(viewName) {
     isSettingsOpen = viewName === 'appearance';
     isUpdatesOpen = viewName === 'updates';
+    isDiagOpen = viewName === 'diagnostics';
     if (viewName !== 'item-editor') editingSig = null;
 
     themeBtn.classList.toggle('is-active', isSettingsOpen);
     if (verPillBtn) verPillBtn.classList.toggle('is-active', isUpdatesOpen);
+    if (diagBtn) diagBtn.classList.toggle('is-active', isDiagOpen);
     const showMain = !viewName;
     folderBarEl.style.display = showMain ? 'flex' : 'none';
     gridEl.style.display = showMain ? 'grid' : 'none';
@@ -4512,6 +5431,7 @@
     settingsViewEl.classList.toggle('is-visible', viewName === 'appearance');
     itemEditorEl.classList.toggle('is-visible', viewName === 'item-editor');
     if (updatesViewEl) updatesViewEl.classList.toggle('is-visible', viewName === 'updates');
+    if (diagViewEl) diagViewEl.classList.toggle('is-visible', viewName === 'diagnostics');
     updateReleasedBar();
 
     if (viewName === 'appearance') {
@@ -4522,6 +5442,9 @@
     } else if (viewName === 'updates') {
       setSortMode(false);
       renderUpdatesPanel();
+    } else if (viewName === 'diagnostics') {
+      setSortMode(false);
+      renderDiagnosticsPanel();
     } else if (showMain) {
       renderFolderBar();
       applyFolderFilter();
@@ -5147,7 +6070,7 @@
     isSortMode = sorting;
     panelEl.classList.toggle('is-sorting', sorting);
     sortBtn.classList.toggle('is-active', sorting);
-    if (sorting && (isSettingsOpen || editingSig)) {
+    if (sorting && (isSettingsOpen || isUpdatesOpen || isDiagOpen || editingSig)) {
       switchSubView(null);
     }
   }
@@ -5306,19 +6229,33 @@
     if (!sig) return false;
     if (!forceManual && state.ignored.includes(sig)) return false;
 
-    // 若目标脚本定时重建了同签名悬浮球，直接原地静默接管并隐藏新节点，避免盒内外闪烁
+    // 若目标脚本定时重建了同签名悬浮球，按当前兼容模式正确接管（修复原生直移节点重建后状态撕裂）
     if (dockedItems.has(sig)) {
       const prev = dockedItems.get(sig);
       if (prev.el === el) {
-        if (!prev.expandedOpen && !isElementExpandedPanel(el)) {
+        if (prev.dockMode === 'reparent') {
+          if (prev.stageEl && !prev.stageEl.contains(el)) {
+            mountNativeReparent(prev);
+          }
+        } else if (!prev.expandedOpen && !isElementExpandedPanel(el)) {
           parkEl(el);
         }
         return false;
       }
-      prev.el = el;
-      prev.expandedOpen = false;
-      el.dataset.stDockSig = sig;
-      parkEl(el);
+      if (prev.dockMode === 'reparent') {
+        unmountNativeReparent(prev);
+        prev.el = el;
+        prev.expandedOpen = false;
+        el.dataset.stDockSig = sig;
+        mountNativeReparent(prev);
+      } else {
+        prev.el = el;
+        prev.expandedOpen = false;
+        el.dataset.stDockSig = sig;
+        parkEl(el);
+        if (isOpen) renderItemIcon(prev);
+        else prev.iconDirty = true;
+      }
       return true;
     }
 
@@ -5418,16 +6355,42 @@
         return;
       }
 
-      // 原生直移模式：点击落在真实悬浮球内部时，100% 放行原生 isTrusted 点击，不阻止默认行为，仅延迟收起面板
+      // 原生直移模式：点击落在真实悬浮球内部时，100% 放行原生 isTrusted 冒泡至 document/body（兼容 $(document).on 事件委托插件）
       if (item.dockMode === 'reparent') {
-        e.stopPropagation();
         const hitNative = e.target === item.el || (item.el.contains && item.el.contains(e.target));
+        const errBefore = diagRuntimeErrors.length;
         if (!hitNative) {
+          e.stopPropagation();
           e.preventDefault();
-          try { resolveClickTarget(item.el).click(); } catch (_) {}
+          try {
+            const t = resolveClickTarget(item.el);
+            const r = t.getBoundingClientRect();
+            dispatchTapSequence(t, r.left + r.width / 2 || 20, r.top + r.height / 2 || 20, item.el);
+          } catch (err) {
+            recordDiagError('ERR_REPARENT_FALLBACK_CLICK', 'slotEl.click', `直移槽位补发点击失败: ${sig}`, err, { sig });
+          }
         }
+        item.lastTriggerTrace = {
+          time: new Date().toISOString(),
+          mode: 'reparent',
+          hitNative,
+          targetTag: item.el?.tagName || '',
+          targetId: item.el?.id || '',
+          newRuntimeErrors: diagRuntimeErrors.length - errBefore,
+        };
+        // 若原生直移节点点击后在自身内部展开成了大面板，自动切换为镜像代理并放行原位显示，避免被 46px 槽位/收起面板裁切
+        setManagedTimeout(() => {
+          if (isCleanedUp || !item.el || !item.el.isConnected || item.dockMode !== 'reparent') return;
+          if (isElementExpandedPanel(item.el)) {
+            switchItemDockMode(item, 'mirror');
+            item.expandedOpen = true;
+            item.collapseMissCount = 0;
+            item.expandGraceUntil = Date.now() + 900;
+            unparkEl(item.el);
+          }
+        }, 120);
         if (state.autoCollapse) {
-          hostWin.setTimeout(() => { if (!isCleanedUp) setPanelOpen(false); }, 0);
+          hostWin.setTimeout(() => { if (!isCleanedUp) setPanelOpen(false); }, 20);
         }
         return;
       }
@@ -6150,6 +7113,8 @@
         setPickMode(true);
       } else if (action === 'sort') {
         setSortMode(!isSortMode);
+      } else if (action === 'diagnostics') {
+        switchSubView(isDiagOpen ? null : 'diagnostics');
       } else if (action === 'appearance') {
         switchSubView(isSettingsOpen ? null : 'appearance');
       } else if (action === 'close') {
@@ -6187,6 +7152,8 @@
     // 不传入 { signal } 选项对象，兼容旧版 iOS Safari / Android WebView（cleanup() 中已显式 removeEventListener）
     doc.addEventListener('pointerdown', onOutsidePointerDown, false);
     doc.addEventListener('keydown', onKeyDown, false);
+    hostWin.addEventListener('error', onDiagWinError, false);
+    hostWin.addEventListener('unhandledrejection', onDiagRejection, false);
     hostWin.addEventListener('resize', positionOrb, false);
     hostWin.visualViewport?.addEventListener('resize', positionOrb, false);
     hostWin.visualViewport?.addEventListener('scroll', positionOrb, false);
@@ -6196,7 +7163,7 @@
     if (e.key !== 'Escape') return;
     if (isPickMode) {
       setPickMode(false);
-    } else if (isSettingsOpen || isUpdatesOpen || editingSig) {
+    } else if (isSettingsOpen || isUpdatesOpen || isDiagOpen || editingSig) {
       switchSubView(null);
     } else if (isSortMode) {
       setSortMode(false);
@@ -6261,6 +7228,8 @@
 
     doc.removeEventListener('pointerdown', onOutsidePointerDown);
     doc.removeEventListener('keydown', onKeyDown);
+    hostWin.removeEventListener('error', onDiagWinError);
+    hostWin.removeEventListener('unhandledrejection', onDiagRejection);
     hostWin.removeEventListener('resize', positionOrb);
     hostWin.visualViewport?.removeEventListener('resize', positionOrb);
     hostWin.visualViewport?.removeEventListener('scroll', positionOrb);
