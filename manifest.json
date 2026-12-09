@@ -1,7 +1,16 @@
 {
-  "version": "1.0.8",
+  "version": "2.0.0",
   "scriptUrl": "st_floating_dock.js",
   "changelog": [
+    {
+      "version": "2.0.0",
+      "date": "2026-12-08",
+      "items": [
+        "【收纳一次永久记住】采用四维指纹（ID / script_id / 类名 / 标题）与 localStorage + 酒馆脚本变量双写备份；默认开启「仅恢复已收纳项（防冲突）」，刷新酒馆秒级精准恢复已记住项，不再盲目全页重抓；新装插件点一次「+」或「↻」即可永久记住。",
+        "【双模智能适配架构】融合原生 DOM 直移与非侵入镜像双引擎：对独立 JS / jQuery 悬浮球自动启用「原生直移 + 样式属性代理锁 + 拖拽免疫」，100% 浏览器原生 isTrusted 点击；对 React / Vue / Svelte / Shadow DOM / 作用域父容器（如 Living Japan）及画布桌宠（如 Chatu8）自动切入非侵入镜像代理，单项编辑「✎」支持随时手动切换。",
+        "【跨插件冲突隔离 & 移动端深度优化】内置第三方收纳盒（.edge-panel-root / #capture-mode-overlay）与弹窗隔离盾、AbortController 零残留热卸载、iOS/移动端 touch-action 与安全区/软键盘视口适配。"
+      ]
+    },
     {
       "version": "1.0.8",
       "date": "2026-12-08",
@@ -79,5 +88,6 @@
         "支持独立 <canvas> 桌宠/Live2D、含 editor 命名按钮、含隐藏输入框的根节点下钻与手动拾取、Shadow DOM 固定宿主继承及带图标 48 字上限。"
       ]
     }
-  ]
+  ],
+  "updatedAt": "2026-12-08"
 }
