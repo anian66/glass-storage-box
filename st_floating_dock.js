@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.9 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.1.0 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,19 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.9';
-  const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
+  const SCRIPT_VERSION = '2.1.0';
+  const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.1.0',
+      date: '2026-12-10',
+      items: [
+        '【止血卡死：恢复防重冷却与节点搬移熔断】为 restoreRememberedBalls() 增加单帧防重与 300ms 冷却节流，并移除全页 img[src] 兜底扫描；在 mountNativeReparent / unmountNativeReparent 的 finally 前调用 takeRecords() 清空自发变更队列，并为原生直移加入频率熔断器（高频往返自动降级为镜像代理）。',
+        '【降低冲突：触控取消补全与样式守护异步化】为 installDragNeutralizer 补齐 pointercancel / touchcancel 监听与清理，防止移动端手势中断导致状态锁死；将 watchDockedElementStyle 的展开检测改为 requestAnimationFrame 异步执行，并在内部属性/样式写入后调用 takeRecords() 消除自激循环。',
+        '【安全与架构收口】彻底移除高危的 localStorage + new Function 热补丁机制（改用 SillyTavern 原生扩展 auto_update 机制更新，保留只读版本检查与更新公告）；将 Base64 自定义图标迁移至 IndexedDB 存储并自动迁移旧配置，彻底释放 localStorage 空间。',
+      ],
+    },
     {
       version: '2.0.9',
       date: '2026-12-10',
@@ -214,64 +223,6 @@
     return 0;
   }
 
-  // 同步 SHA-256 计算（纯 JS 实现，兼容局域网非 HTTPS 环境下 crypto.subtle 不可用的场景）
-  function sha256HexSync(str) {
-    const utf8 = typeof TextEncoder === 'function'
-      ? new TextEncoder().encode(String(str ?? ''))
-      : (() => {
-        const s = unescape(encodeURIComponent(String(str ?? '')));
-        const arr = new Uint8Array(s.length);
-        for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i);
-        return arr;
-      })();
-
-    const K = [
-      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
-    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
-
-    const bitLen = utf8.length * 8;
-    const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
-    const buf = new Uint8Array(paddedLen);
-    buf.set(utf8);
-    buf[utf8.length] = 0x80;
-    const view = new DataView(buf.buffer);
-    view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
-    view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-
-    const w = new Uint32Array(64);
-    for (let offset = 0; offset < paddedLen; offset += 64) {
-      for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
-      for (let i = 16; i < 64; i++) {
-        const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
-        const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
-        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-      }
-      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
-      for (let i = 0; i < 64; i++) {
-        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-        const ch = (e & f) ^ (~e & g);
-        const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
-        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-        const maj = (a & b) ^ (a & c) ^ (b & c);
-        const temp2 = (S0 + maj) >>> 0;
-        h = g; g = f; f = e; e = (d + temp1) >>> 0;
-        d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
-      }
-      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
-      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
-    }
-    return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, '0')).join('');
-  }
-
   const ALLOWED_UPDATE_HOSTS = new Set([
     'github.com',
     'raw.githubusercontent.com',
@@ -289,47 +240,11 @@
     }
   }
 
-  // 安全热补丁引导器：仅加载通过版本与 SHA-256 完整性校验的本地热补丁；校验失败或异常立即清除并回退内置稳定版
-  const isRunningHotpatch = Boolean(hostWin.__stGlassDockFromHotpatch);
-  hostWin.__stGlassDockFromHotpatch = false;
-  if (!isRunningHotpatch) {
-    hostWin.__stGlassDockBuiltinVersion = SCRIPT_VERSION;
-    try {
-      const rawPatch = hostWin.localStorage.getItem(HOTPATCH_KEY);
-      if (rawPatch) {
-        const patch = JSON.parse(rawPatch);
-        const validHashFormat = typeof patch?.codeSha256 === 'string' && /^[0-9a-f]{64}$/i.test(patch.codeSha256);
-        if (
-          patch &&
-          typeof patch.version === 'string' &&
-          typeof patch.code === 'string' &&
-          patch.code.length > 200 &&
-          validHashFormat &&
-          sha256HexSync(patch.code) === patch.codeSha256.toLowerCase()
-        ) {
-          if (compareSemver(patch.version, SCRIPT_VERSION) > 0) {
-            hostWin.__stGlassDockFromHotpatch = true;
-            try {
-              const runner = new Function(patch.code);
-              runner();
-              return;
-            } catch (patchErr) {
-              hostWin.__stGlassDockFromHotpatch = false;
-              try { hostWin.localStorage.removeItem(HOTPATCH_KEY); } catch (_) {}
-              console.warn('[玻璃收纳盒] 热补丁启动失败，已自动回退内置版本:', patchErr);
-            }
-          } else {
-            // 用户已手动导入更新或同版本的 JSON，自动清理过期热补丁
-            hostWin.localStorage.removeItem(HOTPATCH_KEY);
-          }
-        } else {
-          // 缓存缺少有效 SHA-256 或已被篡改，立即清除并回退内置版
-          hostWin.localStorage.removeItem(HOTPATCH_KEY);
-          console.warn('[玻璃收纳盒] 检测到未签名或校验不通过的热补丁缓存，已自动清除并回退内置版本。');
-        }
-      }
-    } catch (_) {}
-  }
+  // 安全收口：已移除高危的 localStorage + new Function 热补丁机制（SillyTavern 扩展原生自带 auto_update）。
+  // 启动时仅静默清理旧版本遗留的热补丁缓存，释放 localStorage 空间。
+  try {
+    hostWin.localStorage.removeItem(LEGACY_HOTPATCH_KEY);
+  } catch (_) {}
 
   const STORAGE_KEY = 'st_glass_storage_box_v4';
   const ROOT_ID = 'st-glass-dock-root';
@@ -381,7 +296,6 @@
     hasCompletedFirstScan: false,
     savedBalls: {},
     itemModes: {},
-    autoUpdate: false,
     updateSource: DEFAULT_UPDATE_SOURCE,
     lastUpdateCheck: 0,
     appearance: { ...defaultAppearance },
@@ -439,12 +353,210 @@
       orbColorHex: typeof ap.orbColorHex === 'string' && /^#[0-9a-f]{3,6}$/i.test(ap.orbColorHex.trim()) ? ap.orbColorHex.trim() : '',
       orbScale: numIn(ap.orbScale, 0.75, 1.45, defaultAppearance.orbScale),
       orbOpacity: numIn(ap.orbOpacity, 0.25, 1, defaultAppearance.orbOpacity),
-      orbCustomIcon: typeof ap.orbCustomIcon === 'string' && isSafeImageUrl(ap.orbCustomIcon) ? ap.orbCustomIcon : '',
+      orbCustomIcon: typeof ap.orbCustomIcon === 'string' && (isIdbIconRef(ap.orbCustomIcon) || isSafeImageUrl(ap.orbCustomIcon)) ? ap.orbCustomIcon : '',
       iconFrostStyle: ['off', 'mist', 'frost', 'crystal', 'custom'].includes(ap.iconFrostStyle) ? ap.iconFrostStyle : defaultAppearance.iconFrostStyle,
       iconFrostBlur: numIn(ap.iconFrostBlur, 0, 5, defaultAppearance.iconFrostBlur),
       iconFrostOpacity: numIn(ap.iconFrostOpacity, 0, 0.65, defaultAppearance.iconFrostOpacity),
       iconSize: numIn(ap.iconSize, 28, 64, defaultAppearance.iconSize),
     };
+  }
+
+  const ICON_IDB_NAME = 'st_glass_storage_box_icons_v1';
+  const ICON_IDB_STORE = 'icons';
+  const ICON_IDB_PREFIX = 'idb:';
+  const ORB_ICON_IDB_KEY = 'orb';
+  const iconDataUrlCache = new Map();
+  let iconDbPromise = null;
+  let iconDbInstance = null;
+
+  function isIdbIconRef(val) {
+    return typeof val === 'string' && val.startsWith(ICON_IDB_PREFIX) && val.length > ICON_IDB_PREFIX.length && val.length <= 260;
+  }
+
+  function isBase64ImageDataUrl(val) {
+    return typeof val === 'string' && /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=\s]+$/i.test(val.trim());
+  }
+
+  function getItemIconIdbKey(sig) {
+    return `item:${sig}`;
+  }
+
+  function openIconDb() {
+    if (iconDbInstance) return Promise.resolve(iconDbInstance);
+    if (iconDbPromise) return iconDbPromise;
+    const idb = hostWin.indexedDB;
+    if (!idb || typeof idb.open !== 'function') {
+      return Promise.resolve(null);
+    }
+    iconDbPromise = new Promise((resolve) => {
+      try {
+        const req = idb.open(ICON_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          try {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(ICON_IDB_STORE)) {
+              db.createObjectStore(ICON_IDB_STORE);
+            }
+          } catch (_) {}
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          iconDbInstance = db;
+          db.onclose = () => {
+            if (iconDbInstance === db) {
+              iconDbInstance = null;
+              iconDbPromise = null;
+            }
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          iconDbPromise = null;
+          resolve(null);
+        };
+        req.onblocked = () => {
+          iconDbPromise = null;
+          resolve(null);
+        };
+      } catch (_) {
+        iconDbPromise = null;
+        resolve(null);
+      }
+    });
+    return iconDbPromise;
+  }
+
+  async function saveIconToIdb(key, dataUrl) {
+    if (!key || !isSafeImageUrl(dataUrl)) return false;
+    iconDataUrlCache.set(key, dataUrl);
+    const db = await openIconDb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(ICON_IDB_STORE, 'readwrite');
+        tx.objectStore(ICON_IDB_STORE).put(dataUrl, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  async function deleteIconFromIdb(key) {
+    if (!key) return false;
+    iconDataUrlCache.delete(key);
+    const db = await openIconDb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(ICON_IDB_STORE, 'readwrite');
+        tx.objectStore(ICON_IDB_STORE).delete(key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  async function loadAllIconsFromIdb() {
+    const db = await openIconDb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(ICON_IDB_STORE, 'readonly');
+        const store = tx.objectStore(ICON_IDB_STORE);
+        const req = store.openCursor();
+        req.onsuccess = (ev) => {
+          const cursor = ev.target.result;
+          if (cursor) {
+            const k = String(cursor.key || '');
+            const v = cursor.value;
+            if (k && typeof v === 'string' && isSafeImageUrl(v)) {
+              iconDataUrlCache.set(k, v);
+            }
+            cursor.continue();
+          } else {
+            resolve(true);
+          }
+        };
+        req.onerror = () => resolve(false);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  function resolveStoredIconUrl(rawVal) {
+    if (typeof rawVal !== 'string' || !rawVal) return '';
+    if (isIdbIconRef(rawVal)) {
+      const key = rawVal.slice(ICON_IDB_PREFIX.length);
+      const cached = iconDataUrlCache.get(key) || '';
+      return cached && isSafeImageUrl(cached) ? cached : '';
+    }
+    return isSafeImageUrl(rawVal) ? rawVal : '';
+  }
+
+  function resolveItemCustomIconUrl(sig, custom) {
+    if (!custom || custom.type !== 'image') return '';
+    if (typeof custom.iconKey === 'string' && custom.iconKey) {
+      const cached = iconDataUrlCache.get(custom.iconKey) || '';
+      if (cached && isSafeImageUrl(cached)) return cached;
+    }
+    if (typeof custom.dataUrl === 'string' && custom.dataUrl) {
+      return resolveStoredIconUrl(custom.dataUrl);
+    }
+    const fallbackCached = iconDataUrlCache.get(getItemIconIdbKey(sig)) || '';
+    return fallbackCached && isSafeImageUrl(fallbackCached) ? fallbackCached : '';
+  }
+
+  async function hydrateAndMigrateIconsFromIdb() {
+    try {
+      await loadAllIconsFromIdb();
+      let migrated = false;
+
+      if (isBase64ImageDataUrl(state.appearance.orbCustomIcon)) {
+        const rawOrb = state.appearance.orbCustomIcon;
+        iconDataUrlCache.set(ORB_ICON_IDB_KEY, rawOrb);
+        const ok = await saveIconToIdb(ORB_ICON_IDB_KEY, rawOrb);
+        if (ok) {
+          state.appearance.orbCustomIcon = `${ICON_IDB_PREFIX}${ORB_ICON_IDB_KEY}`;
+          migrated = true;
+        }
+      }
+
+      for (const [sig, cfg] of Object.entries(state.customIcons || {})) {
+        if (!cfg || typeof cfg !== 'object') continue;
+        if (cfg.type === 'image' && isBase64ImageDataUrl(cfg.dataUrl)) {
+          const key = getItemIconIdbKey(sig);
+          const rawData = cfg.dataUrl;
+          iconDataUrlCache.set(key, rawData);
+          const ok = await saveIconToIdb(key, rawData);
+          if (ok) {
+            cfg.iconKey = key;
+            delete cfg.dataUrl;
+            migrated = true;
+          }
+        }
+      }
+
+      if (migrated) {
+        saveState(false);
+      }
+
+      if (!isCleanedUp) {
+        renderOrbIcon();
+        for (const item of dockedItems.values()) {
+          if (state.customIcons[item.sig]?.type === 'image') {
+            if (isOpen) renderItemIcon(item);
+            else item.iconDirty = true;
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   function isSafeImageUrl(rawUrl) {
@@ -496,7 +608,6 @@
         hasCompletedFirstScan: Boolean(p.hasCompletedFirstScan || cleanOrder.length > 0 || Object.keys(cleanSavedBalls).length > 0),
         savedBalls: cleanSavedBalls,
         itemModes: sanitizePlainRecord(p.itemModes),
-        autoUpdate: typeof p.autoUpdate === 'boolean' ? p.autoUpdate : false,
         updateSource: sanitizeUpdateSource(p.updateSource),
         lastUpdateCheck: Number.isFinite(Number(p.lastUpdateCheck)) ? Number(p.lastUpdateCheck) : 0,
         appearance: sanitizeAppearance(p.appearance),
@@ -611,7 +722,7 @@
     } catch (err) {
       if (!hasWarnedStorageQuota && (err?.name === 'QuotaExceededError' || err?.code === 22)) {
         hasWarnedStorageQuota = true;
-        console.warn('[玻璃收纳盒] localStorage 存储空间已满，部分配置可能无法保存，建议清理冗余自定义图标或旧热补丁缓存。', err);
+        console.warn('[玻璃收纳盒] localStorage 存储空间已满，部分配置可能无法保存，建议清理冗余配置数据。', err);
       }
     }
     if (syncVars) syncStateToScriptVars();
@@ -975,13 +1086,6 @@
     diagBtn.classList.toggle('has-diag-warn', !hasErr && hasWarn);
   }
   let updateCheckTimer = null;
-  let currentHotpatchSha = '';
-  let currentHotpatchCodeSha256 = '';
-  try {
-    const _hp = JSON.parse(hostWin.localStorage.getItem(HOTPATCH_KEY) || 'null');
-    if (_hp && typeof _hp.sha === 'string') currentHotpatchSha = _hp.sha;
-    if (_hp && typeof _hp.codeSha256 === 'string') currentHotpatchCodeSha256 = _hp.codeSha256.toLowerCase();
-  } catch (_) {}
 
   const managedTimers = new Set();
   const externalEventCleanups = [];
@@ -995,12 +1099,10 @@
   }
 
   let updateRuntime = {
-    status: 'idle', // idle | checking | up-to-date | available | updating | error | unconfigured
+    status: 'idle', // idle | checking | up-to-date | available | error | unconfigured
     latestVersion: SCRIPT_VERSION,
     latestSha: '',
-    scriptUrl: '',
-    scriptFallbacks: [],
-    message: '点击「检查更新」获取最新版本信息。',
+    message: '点击「检查更新」查看最新版本与更新公告（实际更新由 SillyTavern 原生扩展管理完成）。',
     changelog: BUILTIN_CHANGELOG,
     checkedAt: 0,
   };
@@ -1146,6 +1248,7 @@
     try {
       let winStart = 0;
       let hitCount = 0;
+      let rafScheduled = false;
       const obs = new MutationObserver(() => {
         if (isCleanedUp || !el.isConnected || isDiagOpen) return;
         const now = Date.now();
@@ -1169,29 +1272,37 @@
             return;
           }
         }
-        const sig = el.dataset?.stDockSig;
-        const item = sig ? dockedItems.get(sig) : null;
-        if (!item || item.el !== el || item.expandedOpen || item.isDispatchingClick) return;
-        // 若插件正在把原节点自身展开为大面板，立即放行显示而不是反手重新隐藏（根治使用中闪烁）
-        if (isElementExpandedPanel(el)) {
-          item.expandedOpen = true;
-          item.collapseMissCount = 0;
-          item.expandGraceUntil = now + 900;
-          unparkEl(el);
-          return;
-        }
-        const curClip = el.style?.getPropertyValue?.('clip-path') || '';
-        const curPrio = el.style?.getPropertyPriority?.('clip-path') || '';
-        if (curClip !== 'inset(100%)' || curPrio !== 'important' || el.getAttribute('data-st-dock-parked') !== '1') {
-          el.removeAttribute('data-st-dock-open');
-          el.classList.add('st-dock-parked');
-          el.setAttribute('data-st-dock-parked', '1');
-          try {
-            el.style.setProperty('clip-path', 'inset(100%)', 'important');
-            el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
-            el.style.setProperty('pointer-events', 'none', 'important');
-          } catch (_) {}
-        }
+        if (rafScheduled) return;
+        rafScheduled = true;
+        hostWin.requestAnimationFrame(() => {
+          rafScheduled = false;
+          if (isCleanedUp || !el.isConnected || isDiagOpen || elementStyleObservers.get(el) !== obs) return;
+          const sig = el.dataset?.stDockSig;
+          const item = sig ? dockedItems.get(sig) : null;
+          if (!item || item.el !== el || item.expandedOpen || item.isDispatchingClick) return;
+          // 展开检测在 rAF 异步执行，避免在 MutationObserver 微任务中触发同步回流；内部写入后立即 takeRecords() 消除自激
+          if (isElementExpandedPanel(el)) {
+            item.expandedOpen = true;
+            item.collapseMissCount = 0;
+            item.expandGraceUntil = Date.now() + 900;
+            unparkEl(el);
+            try { obs.takeRecords(); } catch (_) {}
+            return;
+          }
+          const curClip = el.style?.getPropertyValue?.('clip-path') || '';
+          const curPrio = el.style?.getPropertyPriority?.('clip-path') || '';
+          if (curClip !== 'inset(100%)' || curPrio !== 'important' || el.getAttribute('data-st-dock-parked') !== '1') {
+            el.removeAttribute('data-st-dock-open');
+            el.classList.add('st-dock-parked');
+            el.setAttribute('data-st-dock-parked', '1');
+            try {
+              el.style.setProperty('clip-path', 'inset(100%)', 'important');
+              el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+              el.style.setProperty('pointer-events', 'none', 'important');
+            } catch (_) {}
+            try { obs.takeRecords(); } catch (_) {}
+          }
+        });
       });
       obs.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'data-st-dock-parked'] });
       elementStyleObservers.set(el, obs);
@@ -1247,6 +1358,7 @@
       el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
       el.style.setProperty('pointer-events', 'none', 'important');
     } catch (_) {}
+    try { elementStyleObservers.get(el)?.takeRecords?.(); } catch (_) {}
   }
 
   function unparkEl(el) {
@@ -1273,6 +1385,7 @@
         el.style.removeProperty('pointer-events');
       }
     } catch (_) {}
+    try { elementStyleObservers.get(el)?.takeRecords?.(); } catch (_) {}
   }
 
   function isElParked(el) {
@@ -1414,8 +1527,10 @@
     el.addEventListener('mousedown', onDown, true);
     el.addEventListener('touchstart', onDown, { capture: true, passive: true });
     hostWin.addEventListener('pointerup', onUp, true);
+    hostWin.addEventListener('pointercancel', onUp, true);
     hostWin.addEventListener('mouseup', onUp, true);
     hostWin.addEventListener('touchend', onUp, true);
+    hostWin.addEventListener('touchcancel', onUp, true);
     el.addEventListener('dragstart', onBlockDrag, true);
     el.addEventListener('mousemove', onBlockDrag, true);
     el.addEventListener('touchmove', onBlockDrag, { capture: true, passive: true });
@@ -1428,8 +1543,10 @@
         el.removeEventListener('mousedown', onDown, true);
         el.removeEventListener('touchstart', onDown, true);
         hostWin.removeEventListener('pointerup', onUp, true);
+        hostWin.removeEventListener('pointercancel', onUp, true);
         hostWin.removeEventListener('mouseup', onUp, true);
         hostWin.removeEventListener('touchend', onUp, true);
+        hostWin.removeEventListener('touchcancel', onUp, true);
         el.removeEventListener('dragstart', onBlockDrag, true);
         el.removeEventListener('mousemove', onBlockDrag, true);
         el.removeEventListener('touchmove', onBlockDrag, true);
@@ -1491,7 +1608,51 @@
     return false;
   }
 
+  const REPARENT_BREAKER_WINDOW_MS = 1000;
+  const REPARENT_BREAKER_MAX_OPS = 6;
+  const reparentFreqMap = new Map();
+  const reparentTrippedSigs = new Set();
+
+  function drainReparentObserverRecords() {
+    try { bodyObserver?.takeRecords?.(); } catch (_) {}
+    try { htmlObserver?.takeRecords?.(); } catch (_) {}
+    for (const obs of containerObservers.values()) {
+      try { obs?.takeRecords?.(); } catch (_) {}
+    }
+    for (const obs of extraObservers) {
+      try { obs?.takeRecords?.(); } catch (_) {}
+    }
+  }
+
+  function checkReparentCircuitBreaker(sig, scope, el) {
+    if (!sig || isCleanedUp) return false;
+    if (reparentTrippedSigs.has(sig)) return true;
+    const now = Date.now();
+    let rec = reparentFreqMap.get(sig);
+    if (!rec || now - rec.winStart > REPARENT_BREAKER_WINDOW_MS) {
+      rec = { winStart: now, count: 1 };
+      reparentFreqMap.set(sig, rec);
+      return false;
+    }
+    rec.count += 1;
+    if (rec.count > REPARENT_BREAKER_MAX_OPS) {
+      reparentTrippedSigs.add(sig);
+      state.itemModes[sig] = 'mirror';
+      saveState();
+      recordDiagError(
+        'ERR_REPARENT_LOOP',
+        scope,
+        `检测到「${sig}」节点搬移频率过高（${REPARENT_BREAKER_WINDOW_MS}ms 内 >${REPARENT_BREAKER_MAX_OPS} 次），已触发熔断并自动降级为镜像代理模式`,
+        null,
+        { sig, tag: el?.tagName || '', id: el?.id || '' }
+      );
+      return true;
+    }
+    return false;
+  }
+
   function shouldUseNativeReparent(el, sig, hostId = '', isIsland = false, autoPreset = null) {
+    if (reparentTrippedSigs.has(sig)) return false;
     const userMode = state.itemModes && state.itemModes[sig];
     if (userMode === 'mirror') return false;
 
@@ -1527,6 +1688,13 @@
   function mountNativeReparent(item) {
     const { el, stageEl, sig } = item;
     if (!el || !stageEl || !el.isConnected) return false;
+    if (checkReparentCircuitBreaker(sig, 'mountNativeReparent', el)) {
+      item.dockMode = 'mirror';
+      parkEl(el);
+      if (isOpen) renderItemIcon(item);
+      else item.iconDirty = true;
+      return false;
+    }
 
     // 无论之前是否带停泊标记，直移前一律彻底清除停泊类/属性与内联 clip-path/pointer-events，防止盒内隐身或无法点击
     if (isElParked(el) || el.hasAttribute('data-st-dock-parked') || el.classList.contains('st-dock-parked')) {
@@ -1582,6 +1750,7 @@
       wrap.appendChild(el);
       stageEl.appendChild(wrap);
     } finally {
+      drainReparentObserverRecords();
       isInternalReparenting = false;
     }
 
@@ -1609,6 +1778,10 @@
   function unmountNativeReparent(item) {
     const { el, stageEl, reparentRecord } = item;
     if (!el || !reparentRecord) return;
+    if (!isCleanedUp && checkReparentCircuitBreaker(item.sig, 'unmountNativeReparent', el)) {
+      // 熔断触发后记录并阻止后续反复直移；若当前节点仍在槽位内则完成本次安全归位
+      if (!stageEl || !stageEl.contains(el)) return;
+    }
 
     removeDragNeutralizer(el);
     removeStyleProxyLock(el);
@@ -1633,6 +1806,7 @@
     } catch (_) {
       try { doc.body.appendChild(el); } catch (__) {}
     } finally {
+      drainReparentObserverRecords();
       isInternalReparenting = false;
     }
 
@@ -1645,6 +1819,10 @@
 
   function switchItemDockMode(item, targetMode) {
     if (!item || !item.el || !item.el.isConnected) return;
+    if (targetMode === 'reparent') {
+      reparentTrippedSigs.delete(item.sig);
+      reparentFreqMap.delete(item.sig);
+    }
     state.itemModes[item.sig] = targetMode;
     saveState();
 
@@ -1799,24 +1977,6 @@
       }
     }
 
-    // 5. 图标资源特征匹配（针对无 ID / 无 title / 动态类名的扩展悬浮球）
-    if (fp.imgToken && !fp.imgToken.startsWith('data:')) {
-      try {
-        const imgs = doc.querySelectorAll('img[src]');
-        for (const img of imgs) {
-          if (isHardForbiddenZone(img)) continue;
-          const owner = promoteToClickableFloatingOwner(img);
-          if (!owner || isHardForbiddenZone(owner) || isElParked(owner)) continue;
-          if (extractElementImgToken(owner) === fp.imgToken) {
-            const pos = hostWin.getComputedStyle(owner).position;
-            if (pos === 'fixed' || pos === 'sticky' || (owner.parentElement && hostWin.getComputedStyle(owner.parentElement).position === 'fixed')) {
-              return owner;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
     // 6. 动态 ID / 哈希类名插件兜底：按稳定 title / aria-label 匹配
     if (fp.title && fp.title.length >= 2) {
       try {
@@ -1854,10 +2014,36 @@
     return false;
   }
 
-  function restoreRememberedBalls() {
-    if (isCleanedUp) return 0;
+  const RESTORE_COOLDOWN_MS = 300;
+  let isRestoringRemembered = false;
+  let restoreRanThisFrame = false;
+  let restoreScheduledRaf = false;
+  let lastRestoreRunAt = 0;
+
+  function scheduleRestoreRememberedBalls() {
+    if (isCleanedUp || restoreScheduledRaf || !hasPendingRememberedBalls()) return;
+    restoreScheduledRaf = true;
+    hostWin.requestAnimationFrame(() => {
+      restoreScheduledRaf = false;
+      if (!isCleanedUp) restoreRememberedBalls();
+    });
+  }
+
+  function restoreRememberedBalls({ force = false } = {}) {
+    if (isCleanedUp || isRestoringRemembered) return 0;
+    const now = Date.now();
+    if (!force && (restoreRanThisFrame || (now - lastRestoreRunAt < RESTORE_COOLDOWN_MS))) {
+      return 0;
+    }
     const entries = Object.entries(state.savedBalls || {});
     if (entries.length === 0) return 0;
+
+    isRestoringRemembered = true;
+    restoreRanThisFrame = true;
+    lastRestoreRunAt = now;
+    hostWin.requestAnimationFrame(() => {
+      restoreRanThisFrame = false;
+    });
 
     let pending = 0;
     const beforeCount = dockedItems.size;
@@ -1875,6 +2061,7 @@
       }
     } finally {
       isBatchDocking = false;
+      isRestoringRemembered = false;
     }
     if (dockedItems.size !== beforeCount) {
       saveState();
@@ -2689,10 +2876,11 @@
 
     stageEl.innerHTML = '';
 
-    if (custom && custom.type === 'image' && custom.dataUrl && isSafeImageUrl(custom.dataUrl)) {
+    const customImgUrl = resolveItemCustomIconUrl(sig, custom);
+    if (custom && custom.type === 'image' && customImgUrl) {
       const img = doc.createElement('img');
       img.className = 'st-dock-custom-img';
-      img.src = custom.dataUrl;
+      img.src = customImgUrl;
       img.alt = '';
       img.draggable = false;
       stageEl.appendChild(img);
@@ -4170,7 +4358,7 @@
 
   function renderOrbIcon() {
     if (!orbEl) return;
-    const customImg = isSafeImageUrl(state.appearance.orbCustomIcon) ? state.appearance.orbCustomIcon : '';
+    const customImg = resolveStoredIconUrl(state.appearance.orbCustomIcon);
     const shape = state.appearance.orbShape || 'squircle';
     let iconHtml = '';
     if (customImg) {
@@ -4604,34 +4792,6 @@
     return [];
   }
 
-  function resolveScriptUrls(manifestScriptUrl, succeededManifestUrl, commitSha = '') {
-    const urls = [];
-    const raw = String(manifestScriptUrl || 'st_floating_dock.js').trim();
-    const repo = parseGithubRepo(state.updateSource || DEFAULT_UPDATE_SOURCE || '');
-    // 禁止跨源绝对 URL 与路径穿越，仅允许同源/同仓库的相对 JS 路径
-    if (/^(?:https?:)?\/\//i.test(raw) || raw.includes('..') || !/^[A-Za-z0-9_./-]+\.js$/i.test(raw)) {
-      return [];
-    }
-    const rel = raw.replace(/^\.?\//, '');
-
-    if (repo) {
-      if (commitSha) {
-        urls.push(`https://cdn.jsdelivr.net/gh/${repo}@${commitSha}/${rel}`);
-        urls.push(`https://fastly.jsdelivr.net/gh/${repo}@${commitSha}/${rel}`);
-        urls.push(`https://raw.githubusercontent.com/${repo}/${commitSha}/${rel}`);
-      }
-      urls.push(`https://raw.githubusercontent.com/${repo}/main/${rel}`);
-      urls.push(`https://fastly.jsdelivr.net/gh/${repo}@main/${rel}`);
-      urls.push(`https://cdn.jsdelivr.net/gh/${repo}@main/${rel}`);
-    } else if (succeededManifestUrl && isAllowedUpdateUrl(succeededManifestUrl)) {
-      try {
-        const resolved = new URL(rel, succeededManifestUrl).href;
-        if (isAllowedUpdateUrl(resolved)) urls.push(resolved);
-      } catch (_) {}
-    }
-    return urls;
-  }
-
   async function fetchFirstOk(urls, asJson = false) {
     let lastErr = null;
     for (const baseUrl of urls) {
@@ -4658,7 +4818,7 @@
       : `当前版本 v${SCRIPT_VERSION}，点击查看更新公告`;
   }
 
-  async function checkForUpdates({ silent = false, autoApply = false } = {}) {
+  async function checkForUpdates() {
     const source = (state.updateSource || DEFAULT_UPDATE_SOURCE || '').trim();
     const repo = parseGithubRepo(source);
     if (!source) {
@@ -4671,7 +4831,7 @@
     }
 
     updateRuntime.status = 'checking';
-    updateRuntime.message = '正在实时拉取仓库最新版本…';
+    updateRuntime.message = '正在获取仓库最新版本与更新公告…';
     if (isUpdatesOpen) renderUpdatesPanel();
 
     try {
@@ -4679,19 +4839,13 @@
       const manifestUrls = resolveManifestUrls(source, commitSha);
       if (manifestUrls.length === 0) throw new Error('无效的更新源格式');
 
-      const { data: manifest, url: okUrl } = await fetchFirstOk(manifestUrls, true);
+      const { data: manifest } = await fetchFirstOk(manifestUrls, true);
       if (!manifest || typeof manifest.version !== 'string') {
         throw new Error('manifest.json 缺少有效的 version 字段');
       }
       const remoteVer = manifest.version.replace(/^v/i, '').trim();
-      const expectedSha256 = typeof manifest.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(manifest.sha256.trim())
-        ? manifest.sha256.trim().toLowerCase()
-        : '';
       updateRuntime.latestVersion = remoteVer;
       updateRuntime.latestSha = commitSha;
-      updateRuntime.expectedSha256 = expectedSha256;
-      updateRuntime.scriptFallbacks = resolveScriptUrls(manifest.scriptUrl || 'st_floating_dock.js', okUrl, commitSha);
-      updateRuntime.scriptUrl = updateRuntime.scriptFallbacks[0] || '';
       if (Array.isArray(manifest.changelog) && manifest.changelog.length > 0) {
         updateRuntime.changelog = manifest.changelog;
       }
@@ -4700,26 +4854,18 @@
       saveState();
 
       const hasNewerVer = compareSemver(remoteVer, SCRIPT_VERSION) > 0;
-      const hasNewerSha = Boolean(commitSha && currentHotpatchSha && commitSha !== currentHotpatchSha && compareSemver(remoteVer, SCRIPT_VERSION) >= 0);
-      const hasNewerHash = Boolean(expectedSha256 && currentHotpatchCodeSha256 && expectedSha256 !== currentHotpatchCodeSha256 && compareSemver(remoteVer, SCRIPT_VERSION) >= 0);
-
-      if (hasNewerVer || hasNewerSha || hasNewerHash) {
+      if (hasNewerVer) {
         updateRuntime.status = 'available';
-        updateRuntime.message = hasNewerVer
-          ? `发现新版本 v${remoteVer}，点击「手动更新」即可直接覆盖生效（无需重导 JSON）。`
-          : `检测到仓库有新提交（${commitSha.slice(0, 7)}），可点击「手动更新」立即拉取覆盖。`;
+        updateRuntime.message = `发现新版本 v${remoteVer}，请在 SillyTavern「扩展 → 管理扩展」中直接更新（已启用原生 auto_update 机制）。`;
         syncUpdateBadge();
         if (isUpdatesOpen) renderUpdatesPanel();
-        if (autoApply && state.autoUpdate !== false) {
-          await applyHotPatch({ silent });
-        }
         return true;
       }
 
       updateRuntime.status = 'up-to-date';
       updateRuntime.message = commitSha
         ? `当前已是最新版本（${commitSha.slice(0, 7)}）。`
-        : '当前已是所选目标版本。';
+        : '当前已是最新版本。';
       syncUpdateBadge();
       if (isUpdatesOpen) renderUpdatesPanel();
       return false;
@@ -4732,90 +4878,12 @@
     }
   }
 
-  async function applyHotPatch({ silent = false } = {}) {
-    const urls = updateRuntime.scriptFallbacks && updateRuntime.scriptFallbacks.length > 0
-      ? updateRuntime.scriptFallbacks
-      : (updateRuntime.scriptUrl ? [updateRuntime.scriptUrl] : []);
-    if (urls.length === 0) {
-      updateRuntime.status = 'error';
-      updateRuntime.message = '未找到更新脚本下载地址，请先点击「检查更新」。';
-      if (isUpdatesOpen) renderUpdatesPanel();
-      return false;
-    }
-
-    updateRuntime.status = 'updating';
-    updateRuntime.message = `正在下载热补丁 v${updateRuntime.latestVersion}…`;
-    if (isUpdatesOpen) renderUpdatesPanel();
-
-    try {
-      const { data: code } = await fetchFirstOk(urls, false);
-      if (typeof code !== 'string' || code.length < 200 || !code.includes('st_glass_storage_box')) {
-        throw new Error('下载的脚本内容校验未通过');
-      }
-      const actualSha256 = sha256HexSync(code);
-      const normalizedSha256 = sha256HexSync(code.replace(/\r\n/g, '\n').trim());
-      if (
-        updateRuntime.expectedSha256 &&
-        actualSha256 !== updateRuntime.expectedSha256 &&
-        normalizedSha256 !== updateRuntime.expectedSha256
-      ) {
-        throw new Error('脚本 SHA-256 完整性校验未通过，已中止热更新');
-      }
-      // 语法预检，防止损坏文件写入缓存
-      const runner = new Function(code);
-      const patchPayload = {
-        version: updateRuntime.latestVersion,
-        sha: updateRuntime.latestSha || '',
-        codeSha256: actualSha256,
-        code,
-        changelog: updateRuntime.changelog,
-        updatedAt: Date.now(),
-      };
-      try {
-        hostWin.localStorage.setItem(HOTPATCH_KEY, JSON.stringify(patchPayload));
-      } catch (storageErr) {
-        if (storageErr?.name === 'QuotaExceededError' || storageErr?.code === 22) {
-          throw new Error('浏览器 localStorage 空间不足，无法写入热补丁缓存');
-        }
-        throw storageErr;
-      }
-
-      // 若为静默自动更新且用户正打开面板操作中，则缓存好等下次重启生效，不打断当前操作
-      if (silent && isOpen) {
-        updateRuntime.status = 'available';
-        updateRuntime.message = `热补丁 v${updateRuntime.latestVersion} 已下载就绪，点击「手动更新」或刷新页面即可生效。`;
-        if (isUpdatesOpen) renderUpdatesPanel();
-        return true;
-      }
-
-      // 立即无损热重载新版本（新版本启动时会自动调用 hostWin.__stGlassDockCleanup() 清理旧实例）
-      hostWin.__stGlassDockFromHotpatch = true;
-      runner();
-      return true;
-    } catch (err) {
-      hostWin.__stGlassDockFromHotpatch = false;
-      updateRuntime.status = 'error';
-      updateRuntime.message = `热更新失败：${err?.message || '下载或校验出错'}`;
-      if (isUpdatesOpen) renderUpdatesPanel();
-      return false;
-    }
-  }
-
-  function rollbackHotPatch() {
-    try {
-      hostWin.localStorage.removeItem(HOTPATCH_KEY);
-    } catch (_) {}
-    updateRuntime.status = 'up-to-date';
-    updateRuntime.message = '已清除本地热补丁缓存，刷新页面后将恢复为内置版本。';
-    if (isUpdatesOpen) renderUpdatesPanel();
-  }
-
   function renderUpdatesPanel() {
     if (!updatesViewEl) return;
     const hasUpdate =
       compareSemver(updateRuntime.latestVersion, SCRIPT_VERSION) > 0 ||
       updateRuntime.status === 'available';
-    const isBusy = updateRuntime.status === 'checking' || updateRuntime.status === 'updating';
+    const isBusy = updateRuntime.status === 'checking';
     const logs = Array.isArray(updateRuntime.changelog) && updateRuntime.changelog.length > 0
       ? updateRuntime.changelog
       : BUILTIN_CHANGELOG;
@@ -4832,30 +4900,22 @@
           </svg>
         </button>
         <span class="st-update-title">更新公告</span>
-        ${isRunningHotpatch ? '<span class="st-update-tag">热补丁生效中</span>' : ''}
       </div>
 
       <div class="st-update-meta">
-        <div>当前版本：<strong>v${escapeHtml(SCRIPT_VERSION)}</strong>${isRunningHotpatch && hostWin.__stGlassDockBuiltinVersion ? ` <span class="st-update-log-date">（内置 v${escapeHtml(hostWin.__stGlassDockBuiltinVersion)}）</span>` : ''}</div>
+        <div>当前版本：<strong>v${escapeHtml(SCRIPT_VERSION)}</strong></div>
         <div>最新版本：<strong>v${escapeHtml(updateRuntime.latestVersion)}</strong></div>
         <div class="st-update-status ${statusCls}">${escapeHtml(updateRuntime.message)}</div>
       </div>
 
       <div class="st-update-actions">
-        <button type="button" class="st-update-btn" data-update-action="check" ${isBusy ? 'disabled' : ''}>
-          ${updateRuntime.status === 'checking' ? '检查中…' : '检查更新'}
+        <button type="button" class="st-update-btn ${hasUpdate ? 'is-primary' : ''}" data-update-action="check" ${isBusy ? 'disabled' : ''}>
+          ${isBusy ? '检查中…' : '检查更新'}
         </button>
-        <button type="button" class="st-update-btn ${hasUpdate ? 'is-primary' : ''}" data-update-action="apply" ${(!hasUpdate || isBusy) ? 'disabled' : ''}>
-          ${updateRuntime.status === 'updating' ? '更新中…' : '手动更新'}
-        </button>
-        ${isRunningHotpatch ? '<button type="button" class="st-update-btn" data-update-action="rollback">回退内置版</button>' : ''}
       </div>
 
       <div class="st-update-config">
-        <label class="st-dock-toggle">
-          <input type="checkbox" data-update-auto ${state.autoUpdate === true ? 'checked' : ''} />
-          <span>启动时自动检查并静默应用热补丁（建议手动确认）</span>
-        </label>
+        <div class="st-update-log-date">本扩展已启用 SillyTavern 原生 auto_update，请在「扩展 → 管理扩展」中完成升级。</div>
         <div class="st-update-source-row">
           <input type="text" class="st-update-source-input" data-update-source value="${escapeAttr(state.updateSource || DEFAULT_UPDATE_SOURCE || '')}" placeholder="填 GitHub 用户名/仓库名 或 manifest.json 链接" />
           <button type="button" class="st-update-btn" data-update-action="save-source" style="padding:5px 10px;font-size:11.5px;">保存</button>
@@ -4883,17 +4943,7 @@
       switchSubView(null);
     });
     updatesViewEl.querySelector('[data-update-action="check"]')?.addEventListener('click', () => {
-      checkForUpdates({ silent: false, autoApply: false });
-    });
-    updatesViewEl.querySelector('[data-update-action="apply"]')?.addEventListener('click', () => {
-      applyHotPatch({ silent: false });
-    });
-    updatesViewEl.querySelector('[data-update-action="rollback"]')?.addEventListener('click', () => {
-      rollbackHotPatch();
-    });
-    updatesViewEl.querySelector('[data-update-auto]')?.addEventListener('change', (e) => {
-      state.autoUpdate = Boolean(e.target.checked);
-      saveState();
+      checkForUpdates();
     });
     updatesViewEl.querySelector('[data-update-action="save-source"]')?.addEventListener('click', () => {
       const inp = updatesViewEl.querySelector('[data-update-source]');
@@ -4906,7 +4956,7 @@
       }
       state.updateSource = rawVal || DEFAULT_UPDATE_SOURCE;
       saveState();
-      checkForUpdates({ silent: false, autoApply: false });
+      checkForUpdates();
     });
   }
 
@@ -5871,7 +5921,9 @@
         const file = orbUpload.files?.[0];
         if (!file) return;
         try {
-          state.appearance.orbCustomIcon = await compressImageFile(file, 128);
+          const dataUrl = await compressImageFile(file, 128);
+          await saveIconToIdb(ORB_ICON_IDB_KEY, dataUrl);
+          state.appearance.orbCustomIcon = `${ICON_IDB_PREFIX}${ORB_ICON_IDB_KEY}`;
           saveState();
           renderOrbIcon();
         } catch (_) {}
@@ -5880,12 +5932,14 @@
 
     settingsViewEl.querySelector('[data-orb-reset]')?.addEventListener('click', () => {
       state.appearance.orbCustomIcon = '';
+      deleteIconFromIdb(ORB_ICON_IDB_KEY);
       saveState();
       renderOrbIcon();
     });
 
     settingsViewEl.querySelector('[data-ap-reset]')?.addEventListener('click', () => {
       state.appearance = { ...defaultAppearance };
+      deleteIconFromIdb(ORB_ICON_IDB_KEY);
       saveState();
       applyAppearanceVars();
       renderAppearancePanel();
@@ -6044,9 +6098,11 @@
 
     itemEditorEl.querySelector('[data-ed-native]')?.addEventListener('click', () => {
       const cfg = ensureCustom();
+      if (cfg.iconKey) deleteIconFromIdb(cfg.iconKey);
       cfg.type = 'native';
       delete cfg.preset;
       delete cfg.dataUrl;
+      delete cfg.iconKey;
       saveState();
       renderItemIcon(item);
       renderItemEditor(sig);
@@ -6055,8 +6111,11 @@
     itemEditorEl.querySelectorAll('[data-ed-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cfg = ensureCustom();
+        if (cfg.iconKey) deleteIconFromIdb(cfg.iconKey);
         cfg.type = 'preset';
         cfg.preset = btn.dataset.edPreset;
+        delete cfg.dataUrl;
+        delete cfg.iconKey;
         saveState();
         renderItemIcon(item);
         renderItemEditor(sig);
@@ -6070,9 +6129,16 @@
         if (!file) return;
         try {
           const dataUrl = await compressImageFile(file, 128);
+          const iconKey = getItemIconIdbKey(sig);
+          const stored = await saveIconToIdb(iconKey, dataUrl);
           const cfg = ensureCustom();
           cfg.type = 'image';
-          cfg.dataUrl = dataUrl;
+          cfg.iconKey = iconKey;
+          delete cfg.dataUrl;
+          if (!stored) {
+            // IndexedDB 不可用时仅在当前会话内存缓存生效，不向 localStorage 写入大体积 Base64
+            iconDataUrlCache.set(iconKey, dataUrl);
+          }
           saveState();
           renderItemIcon(item);
           renderItemEditor(sig);
@@ -7277,7 +7343,7 @@
       if (!btn) return;
       const action = btn.dataset.action;
       if (action === 'scan') {
-        restoreRememberedBalls();
+        restoreRememberedBalls({ force: true });
         scanFloatingElements();
         state.hasCompletedFirstScan = true;
         saveState();
@@ -7434,6 +7500,18 @@
     if (preHideStyleEl && preHideStyleEl.isConnected) preHideStyleEl.remove();
     preHideStyleEl = null;
 
+    restoreScheduledRaf = false;
+    restoreRanThisFrame = false;
+    isRestoringRemembered = false;
+    reparentFreqMap.clear();
+    reparentTrippedSigs.clear();
+    iconDataUrlCache.clear();
+    if (iconDbInstance) {
+      try { iconDbInstance.close(); } catch (_) {}
+      iconDbInstance = null;
+      iconDbPromise = null;
+    }
+
     if (hostWin.__stGlassDockCleanup === cleanup) {
       delete hostWin.__stGlassDockCleanup;
     }
@@ -7466,12 +7544,13 @@
     clearStaleParkedMarkers();
     injectStyles();
     buildUI();
+    hydrateAndMigrateIconsFromIdb();
 
     const bootTime = Date.now();
     const shouldAutoDiscover = () => state.rememberOnlyMode === false || !state.hasCompletedFirstScan;
 
     // 0ms 优先精准恢复「已记住的指纹」（O(N) 直查，不触发整页盲扫）
-    restoreRememberedBalls();
+    restoreRememberedBalls({ force: true });
 
     if (shouldAutoDiscover()) {
       scanFloatingElements();
@@ -7637,7 +7716,7 @@
               if (shouldAutoDiscover()) {
                 queueIncrementalInspect(added);
               } else if (hasPendingRememberedBalls()) {
-                hostWin.requestAnimationFrame(() => { if (!isCleanedUp) restoreRememberedBalls(); });
+                scheduleRestoreRememberedBalls();
               }
             }
           }
@@ -7677,7 +7756,7 @@
         if (autoMode) {
           scheduleScan(Date.now() - bootTime < 15000 ? 120 : 380);
         } else if (pendingRemembered) {
-          hostWin.requestAnimationFrame(() => { if (!isCleanedUp) restoreRememberedBalls(); });
+          scheduleRestoreRememberedBalls();
         }
       }
     };
@@ -7704,7 +7783,7 @@
                 if (shouldAutoDiscover()) {
                   queueIncrementalInspect(added);
                 } else if (hasPendingRememberedBalls()) {
-                  hostWin.requestAnimationFrame(() => { if (!isCleanedUp) restoreRememberedBalls(); });
+                  scheduleRestoreRememberedBalls();
                 }
               }
             }
@@ -7759,14 +7838,14 @@
       }
     }, 1200);
 
-    // 启动 3.5s 后检查更新（每 30 分钟最多检查一次；仅在用户明确开启 autoUpdate 时自动应用，否则只亮起更新红点提示）
+    // 启动 3.5s 后仅做只读版本检查（每 30 分钟最多一次，仅亮起版本红点提示；实际更新交由 SillyTavern 原生 auto_update）
     const activeSource = (state.updateSource || DEFAULT_UPDATE_SOURCE || '').trim();
     if (activeSource) {
       const elapsed = Date.now() - (Number(state.lastUpdateCheck) || 0);
       if (elapsed > 30 * 60 * 1000) {
         updateCheckTimer = hostWin.setTimeout(() => {
           if (!isCleanedUp) {
-            checkForUpdates({ silent: true, autoApply: state.autoUpdate === true });
+            checkForUpdates();
           }
         }, 3500);
       }
