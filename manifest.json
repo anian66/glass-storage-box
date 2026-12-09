@@ -1,26 +1,16 @@
 {
-  "version": "2.2.0",
+  "display_name": "玻璃收纳盒 (Glass Storage Box)",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "st_floating_dock.js",
+  "author": "anian66",
+  "version": "2.0.4",
+  "homePage": "https://github.com/anian66/glass-storage-box",
+  "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
+  "sha256": "08a55c32ab8a8aedc3b7bb61e5a070ad735ef3437a693f98e459cac122eb0bd9",
   "changelog": [
-    {
-      "version": "2.2.0",
-      "date": "2026-12-09",
-      "items": [
-        "【彻底取消首次盲抓 & 兼容智绘姬三击面板】默认「仅恢复已收纳项」模式下不再在首次启动时自动盲抓屏幕元素，所有未确认的悬浮窗统一进入面板顶部「待确认条」或通过「+ 手动拾取」主动收纳；新增智绘姬与弹窗面板保护适配器，彻底杜绝开启后局部裁切及三击面板消失问题。",
-        "【彻底修复只收进图标/点不了/名字变了/原位还在】重写外层宿主归位（promoteToClickableFloatingOwner，向上追溯 8 层并识别包装 DIV/SVG/IMG/SPAN 与框架事件宿主）与手动拾取引擎：全面支持 position: absolute 悬浮窗（如 #movingDivs / #sheld 内的预设更新编辑器及各类脚本），放宽手动拾取尺寸与文本限制，确保收纳的是最外层可点击按钮本体。",
-        "【重进网址稳定自动恢复】指纹引擎新增 textToken（短文本/emoji）、svgToken（SVG 特征）与 parentId，并增加浅层悬浮节点兜底打分池（阈值优化为 45，精确签名直接命中），解决无 ID / 动态类名扩展重进网址后需重新收纳的问题；缩短脚本变量备份防抖至 150ms。"
-      ]
-    },
-    {
-      "version": "2.1.0",
-      "date": "2026-12-09",
-      "items": [
-        "【非侵入架构升级：不搬节点、不改 style】默认全面采用「镜像 + 纯属性隐藏（data-st-dock-parked）+ 点击转发」，不再默认搬运第三方 DOM 或劫持 style.setProperty，彻底解决第三方悬浮球呼吸动画被冻结、拖拽/定位/VDOM 异常的问题；卸载与移出时 100% 清除所有标记属性，零残留原样还原。",
-        "【彻底根治刷新后盒内空白格】预隐藏 CSS 新增 :not([data-st-dock-bound=\"1\"]):not([data-st-dock-reparented=\"1\"]) 排除条件，绑定后立即交由纯属性规则接管；同步补齐 Shadow DOM 注入样式的 pointer-events: none 隔离。",
-        "【拆分恢复与发现：新增待确认收件箱】“仅恢复已收纳项”模式下，已记住项继续自动秒级恢复，晚加载或新安装的扩展会进入面板顶部「新发现悬浮窗」待确认条，点一次「收纳」即永久记住，点「忽略」不再打扰。",
-        "【多特征加权打分指纹 & 适配器注册表 & 诊断/熄火 API】指纹引擎自动过滤动态哈希类名并改为多维加权打分匹配；新增 window.__STDock 诊断与扩展接口（debug() / disable() / enable() / registerAdapter()）；取消启动静默联网检查更新，优化后台休眠与低频自适应巡检降低手机耗电。"
-      ]
-    },
     {
       "version": "2.0.4",
       "date": "2026-12-09",
@@ -142,6 +132,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-12-09",
-  "sha256": "5f52fce110c86b27b41d8865761d591c630bd820c46a6e5af27ff9f8ed8fa1a9"
+  "updatedAt": "2026-12-10"
 }
