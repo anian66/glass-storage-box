@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.1.2 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.2.0 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,29 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.1.2';
+  const SCRIPT_VERSION = '2.2.0';
   const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.2.0',
+      date: '2026-12-10',
+      items: [
+        '【全平台混合输入事件引擎（Android / iOS / iPadOS / macOS / PC）】不再仅凭 maxTouchPoints 一刀切判定触控，改为实时感知每次交互的真实 pointerType（touch / mouse / pen）：iPad 外接键鼠、Windows 触控本鼠标点击与 macOS Safari 统一走标准 pointer+mouse+click 链，手机/平板手指点按才走防双击反转触控链。',
+        '【iOS / iPadOS / macOS Safari 深度兼容】为 IndexedDB 打开增加 1500ms 超时降级保护（避免 iOS 隐私模式或 WKWebView 挂起）；补全 orientationchange 横竖屏/分屏重算、全触控控件 -webkit-touch-callout: none / -webkit-tap-highlight-color: transparent 防长按弹出系统菜单，以及触控设备下悬停态粘滞防护。',
+        '【跨设备同步一致性增强】buildBallFingerprint 过滤各端响应式/主题类名（mobile/desktop/tablet/ios/android/dark/light/sp-day 等）消除多端指纹漂移；按设备形态（mobile / tablet / desktop）独立记忆悬浮球停靠位置；installDragNeutralizer 补齐 blur 失焦复位防止切后台手势锁死。',
+      ],
+    },
+    {
+      version: '2.1.3',
+      date: '2026-12-10',
+      items: [
+        '【修复 Shadow DOM 悬浮窗（如「构画」）实时点击测试误报无响应】snapshotVisibleOverlays() 新增穿透顶层 ShadowRoot 检测弹窗/面板变化，不再漏检在 Shadow DOM 内部展开的面板。',
+        '【修复外壳型悬浮球（如 om-fab-main）直移误报锁死】ERR_PREHIDE_CLIP_CONFLICT 仅将带 !important 的内联 pointer-events: none 判定为收纳盒锁定，不再把插件自身外壳内联 pointer-events: none 误报为冲突。',
+        '【修复复合面板容器误收与长文本标签溢出（如 Living Japan）】当恢复或收纳到包含内嵌面板与显式触发按钮（如 #living-japan-open）的复合外层容器时自动下钻到触发按钮，并限制 inferElementLabel 文本长度（>36 字视为面板正文而非按钮名）。',
+        '【修复视频/Canvas 桌宠（如 st-chatu8-fab）被旧配置锁定在直移模式失效】将 Canvas / Video 像素级桌宠强制镜像护栏提升至 userMode 之前，彻底避免旧配置强制直移导致无法点击。',
+      ],
+    },
     {
       version: '2.1.2',
       date: '2026-12-10',
@@ -295,6 +314,7 @@
   const defaultState = {
     side: 'right',
     topRatio: 0.42,
+    devicePositions: {},
     autoHide: true,
     autoCollapse: true,
     doubleTapWake: true,
@@ -404,6 +424,19 @@
       return Promise.resolve(null);
     }
     iconDbPromise = new Promise((resolve) => {
+      let settled = false;
+      const finish = (db) => {
+        if (settled) return;
+        settled = true;
+        if (openTimer) {
+          try { hostWin.clearTimeout(openTimer); } catch (_) {}
+          openTimer = null;
+        }
+        if (!db) iconDbPromise = null;
+        resolve(db);
+      };
+      // iOS Safari 隐私模式 / 部分 WKWebView 下 indexedDB.open 可能无响应挂起，增加 1500ms 超时熔断降级
+      let openTimer = hostWin.setTimeout(() => finish(null), 1500);
       try {
         const req = idb.open(ICON_IDB_NAME, 1);
         req.onupgradeneeded = () => {
@@ -416,6 +449,10 @@
         };
         req.onsuccess = () => {
           const db = req.result;
+          if (settled) {
+            try { db.close(); } catch (_) {}
+            return;
+          }
           iconDbInstance = db;
           db.onclose = () => {
             if (iconDbInstance === db) {
@@ -423,19 +460,12 @@
               iconDbPromise = null;
             }
           };
-          resolve(db);
+          finish(db);
         };
-        req.onerror = () => {
-          iconDbPromise = null;
-          resolve(null);
-        };
-        req.onblocked = () => {
-          iconDbPromise = null;
-          resolve(null);
-        };
+        req.onerror = () => finish(null);
+        req.onblocked = () => finish(null);
       } catch (_) {
-        iconDbPromise = null;
-        resolve(null);
+        finish(null);
       }
     });
     return iconDbPromise;
@@ -604,9 +634,21 @@
       const cleanOrder = Array.isArray(p.order) ? p.order.filter((s) => typeof s === 'string' && s.length <= 200) : [];
       const cleanIgnored = Array.isArray(p.ignored) ? p.ignored.filter((s) => typeof s === 'string' && s.length <= 200) : [];
       const cleanSavedBalls = sanitizePlainRecord(p.savedBalls);
+      const rawDevPos = sanitizePlainRecord(p.devicePositions, 8);
+      const cleanDevicePositions = {};
+      for (const k of ['mobile', 'tablet', 'desktop']) {
+        const dp = rawDevPos[k];
+        if (dp && typeof dp === 'object') {
+          cleanDevicePositions[k] = {
+            side: dp.side === 'left' ? 'left' : 'right',
+            topRatio: Number.isFinite(Number(dp.topRatio)) ? Math.max(0.02, Math.min(0.92, Number(dp.topRatio))) : defaultState.topRatio,
+          };
+        }
+      }
       return {
         side: p.side === 'left' ? 'left' : 'right',
         topRatio: Number.isFinite(Number(p.topRatio)) ? Math.max(0.02, Math.min(0.92, Number(p.topRatio))) : defaultState.topRatio,
+        devicePositions: cleanDevicePositions,
         autoHide: typeof p.autoHide === 'boolean' ? p.autoHide : defaultState.autoHide,
         autoCollapse: typeof p.autoCollapse === 'boolean' ? p.autoCollapse : defaultState.autoCollapse,
         doubleTapWake: typeof p.doubleTapWake === 'boolean' ? p.doubleTapWake : defaultState.doubleTapWake,
@@ -1133,6 +1175,53 @@
 
   // ==================== 基础工具 ====================
 
+  let lastUserPointerType = '';
+  function onTrackPointerType(e) {
+    if (e && typeof e.pointerType === 'string' && e.pointerType) {
+      lastUserPointerType = e.pointerType;
+    }
+  }
+
+  function isPrimaryTouchDevice() {
+    try {
+      const coarse = Boolean(hostWin.matchMedia && hostWin.matchMedia('(pointer: coarse)').matches);
+      const fine = Boolean(hostWin.matchMedia && hostWin.matchMedia('(pointer: fine)').matches);
+      if (coarse && !fine) return true;
+      if (fine && !coarse) return false;
+    } catch (_) {}
+    return ('ontouchstart' in hostWin) && ((hostWin.navigator?.maxTouchPoints || 0) > 0);
+  }
+
+  function getDeviceProfileKey() {
+    const { vw } = getViewportSize();
+    if (vw < 768) return 'mobile';
+    if (vw < 1180 && (isPrimaryTouchDevice() || ((hostWin.navigator?.maxTouchPoints || 0) > 1))) return 'tablet';
+    return 'desktop';
+  }
+
+  function getActiveOrbPosition() {
+    const profile = getDeviceProfileKey();
+    const dp = state.devicePositions && state.devicePositions[profile];
+    if (dp && (dp.side === 'left' || dp.side === 'right') && Number.isFinite(Number(dp.topRatio))) {
+      return { side: dp.side, topRatio: Math.max(0.02, Math.min(0.92, Number(dp.topRatio))) };
+    }
+    return {
+      side: state.side === 'left' ? 'left' : 'right',
+      topRatio: Number.isFinite(Number(state.topRatio)) ? Math.max(0.02, Math.min(0.92, Number(state.topRatio))) : defaultState.topRatio,
+    };
+  }
+
+  function saveActiveOrbPosition(side, topRatio) {
+    const cleanSide = side === 'left' ? 'left' : 'right';
+    const cleanRatio = Number.isFinite(Number(topRatio)) ? Math.max(0.02, Math.min(0.92, Number(topRatio))) : defaultState.topRatio;
+    state.side = cleanSide;
+    state.topRatio = cleanRatio;
+    if (!state.devicePositions || typeof state.devicePositions !== 'object') {
+      state.devicePositions = {};
+    }
+    state.devicePositions[getDeviceProfileKey()] = { side: cleanSide, topRatio: cleanRatio };
+  }
+
   function getViewportSize() {
     const vv = hostWin.visualViewport;
     const vw = (vv && vv.width) ? Math.round(vv.width) : (hostWin.innerWidth || doc.documentElement.clientWidth || 390);
@@ -1546,6 +1635,7 @@
     hostWin.addEventListener('mouseup', onUp, true);
     hostWin.addEventListener('touchend', onUp, true);
     hostWin.addEventListener('touchcancel', onUp, true);
+    hostWin.addEventListener('blur', onUp, false);
     el.addEventListener('dragstart', onBlockDrag, true);
     el.addEventListener('mousemove', onBlockDrag, true);
     el.addEventListener('touchmove', onBlockDrag, { capture: true, passive: true });
@@ -1562,6 +1652,7 @@
         hostWin.removeEventListener('mouseup', onUp, true);
         hostWin.removeEventListener('touchend', onUp, true);
         hostWin.removeEventListener('touchcancel', onUp, true);
+        hostWin.removeEventListener('blur', onUp, false);
         el.removeEventListener('dragstart', onBlockDrag, true);
         el.removeEventListener('mousemove', onBlockDrag, true);
         el.removeEventListener('touchmove', onBlockDrag, true);
@@ -1679,15 +1770,15 @@
 
     // Shadow DOM 节点不可跨根直移（会丢失 Shadow 内部样式表）
     if (hostId || (el.getRootNode && el.getRootNode() !== doc)) return false;
+    // Canvas / Video 像素级桌宠（如 st-chatu8-fab 视频模式外壳带 pointer-events: none）必须保持镜像代理
+    if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO') return false;
+    if (el.querySelector && el.querySelector('video, canvas')) return false;
 
     if (userMode === 'reparent') return true;
 
     // 自动模式安全护栏：
     // 1. React / Vue / Svelte / Angular 等 VDOM 托管节点不直移，防止框架 removeChild 报错
     if (hasFrameworkVdomMarker(el)) return false;
-    // 2. Canvas / Video 像素级桌宠（如 st-chatu8）保持镜像代理
-    if (el.id === 'st-chatu8-fab' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO') return false;
-    if (el.querySelector && el.querySelector('video, canvas')) return false;
     // 3. 球与面板合一的复合容器不直移，防止弹出面板被 46px 图标格裁切
     if (hasEmbeddedPopupOrPanel(el)) return false;
     // 4. 位于带 ID 父容器（如 #living-japan-floating-control / #sheld / #movingDivs）内的子节点不直移，防止祖先作用域 CSS 失效
@@ -1884,7 +1975,7 @@
     const scriptId = el.getAttribute('script_id') || el.closest?.('[script_id]')?.getAttribute?.('script_id') || '';
     const elementId = el.id || '';
     const classes = Array.from(el.classList || [])
-      .filter((c) => c && !c.startsWith('st-dock-') && !/^(active|open|hover|focus|show|hide|visible|hidden|dragging|is-)/i.test(c))
+      .filter((c) => c && !c.startsWith('st-dock-') && !/^(active|open|hover|focus|show|hide|visible|hidden|dragging|is-|has-|mobile|desktop|tablet|touch|ios|ipad|android|mac|win|compact|narrow|wide|dark|light|day|night|sp-day|sp-night|sp-forced-day|sp-forced-night)$/i.test(c) && !/^(is-|has-)/i.test(c))
       .slice(0, 5);
     const stableClasses = classes.filter((c) => !GENERIC_UTILITY_CLASS_RE.test(c)).slice(0, 3);
     const chosenClasses = stableClasses.length > 0 ? stableClasses : classes.slice(0, 3);
@@ -2084,9 +2175,23 @@
       const matchedCandidates = [];
       for (const [sig, fp] of entries) {
         if (!fp || state.ignored.includes(sig) || isSavedBallCoveredByDocked(sig, fp)) continue;
-        const found = findElementByFingerprint(fp);
+        let found = findElementByFingerprint(fp);
+        // 若旧指纹指向复合面板外层容器（如 div#living-japan-floating-control），自动下钻至其内部显式触发按钮（如 button#living-japan-open）
+        let effectiveSig = sig;
+        if (found && found.isConnected && found.tagName === 'DIV' && hasEmbeddedPopupOrPanel(found)) {
+          try {
+            const innerTrigger = found.querySelector('button[id*="open" i], button[id*="fab" i], button[id*="toggle" i]');
+            if (innerTrigger && isCandidateVisible(innerTrigger) && !isHardForbiddenZone(innerTrigger)) {
+              const tSig = getElementSignature(innerTrigger, fp.hostId || '');
+              if (tSig) {
+                found = innerTrigger;
+                effectiveSig = tSig;
+              }
+            }
+          } catch (_) {}
+        }
         if (found && found.isConnected && !isElParked(found) && found.getAttribute('data-st-dock-reparented') !== '1') {
-          matchedCandidates.push({ sig, fp, el: found });
+          matchedCandidates.push({ sig: effectiveSig, fp, el: found });
         } else {
           pending++;
         }
@@ -2457,7 +2562,7 @@
       : null;
 
     const visibleText = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
-    const meaningfulText = visibleText && /[\u4e00-\u9fffA-Za-z0-9]/.test(visibleText) ? visibleText : '';
+    const meaningfulText = visibleText && visibleText.length <= 36 && /[\u4e00-\u9fffA-Za-z0-9]/.test(visibleText) ? visibleText : '';
 
     // 0. 优先读取酒馆助手脚本列表（TavernHelper.getScriptTrees）里的真实脚本原名，绝不改名
     const realScriptName = findMatchingTavernScriptName(el);
@@ -3092,9 +3197,10 @@
     return node.tagName === 'BUTTON' || node.tagName === 'A' || node.getAttribute?.('role') === 'button' || typeof node.onclick === 'function';
   }
 
-  function dispatchTapSequence(target, cx, cy, ownerEl = null) {
-    const isTouchEnv = ('ontouchstart' in hostWin) || ((hostWin.navigator?.maxTouchPoints || 0) > 0);
-    const pType = isTouchEnv ? 'touch' : 'mouse';
+  function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType = '') {
+    const resolvedType = pointerType || lastUserPointerType || (isPrimaryTouchDevice() ? 'touch' : 'mouse');
+    const isTouchInput = resolvedType === 'touch';
+    const pType = isTouchInput ? 'touch' : (resolvedType === 'pen' ? 'pen' : 'mouse');
     const baseOpts = { bubbles: true, cancelable: true, composed: true, view: hostWin, clientX: cx, clientY: cy, button: 0, detail: 1 };
     const dispatched = [];
     const checkEl = ownerEl || target;
@@ -3114,7 +3220,7 @@
 
     let touchHandled = false;
     let touchTriggeredChange = false;
-    if (isTouchEnv) {
+    if (isTouchInput) {
       const touch = createTouchObj(target, cx, cy);
       if (touch && typeof hostWin.TouchEvent === 'function') {
         try {
@@ -3189,7 +3295,7 @@
     } catch (_) {}
   }
 
-  function triggerOriginalElement(item) {
+  function triggerOriginalElement(item, pointerType = '') {
     const el = item?.el;
     if (!el || !el.isConnected) return;
 
@@ -3238,7 +3344,7 @@
         } catch (_) {}
       }
 
-      dispatchMeta = dispatchTapSequence(target, cx, cy, el);
+      dispatchMeta = dispatchTapSequence(target, cx, cy, el, pointerType);
 
       if (beforeSleep.isEdgeSleeping && dispatchMeta.clickPrevented) {
         const afterSleep = snapshotEdgeSleepState(el);
@@ -3295,7 +3401,7 @@
           if (!isCleanedUp && el.isConnected) {
             try {
               unlockPointerForDispatch(el);
-              dispatchTapSequence(target, cx, cy, el);
+              dispatchTapSequence(target, cx, cy, el, pointerType);
             } catch (err) {
               recordDiagError('ERR_TRIGGER_SECOND_TAP', 'triggerOriginalElement', `二次唤醒 ${item.sig} 失败`, err, { sig: item.sig });
             }
@@ -3506,7 +3612,13 @@
       .st-dock-orb.is-dragging { transition: none !important; opacity: 0.95 !important; }
       .st-dock-orb.is-idle.side-right { transform: translateX(calc(22px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.62); border-radius: 16px 6px 6px 16px; }
       .st-dock-orb.is-idle.side-left { transform: translateX(calc(-22px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.62); border-radius: 6px 16px 16px 6px; }
-      .st-dock-orb.is-idle:hover { transform: translateX(0); opacity: var(--orb-opacity, 0.86); }
+      @media (hover: hover) and (pointer: fine) {
+        .st-dock-orb.is-idle:hover { transform: translateX(0); opacity: var(--orb-opacity, 0.86); }
+      }
+      .st-dock-orb, .st-dock-slot, .st-dock-btn, .st-dock-chip, .st-update-btn {
+        -webkit-tap-highlight-color: transparent;
+        -webkit-touch-callout: none;
+      }
 
       /* 外型 2：圆形 */
       .st-dock-orb[data-shape="circle"] {
@@ -5132,14 +5244,15 @@
 
         const clipVal = String(snap.computed?.clipPath || '');
         const inlinePe = el.style?.getPropertyValue?.('pointer-events') || '';
+        const inlinePePrio = el.style?.getPropertyPriority?.('pointer-events') || '';
         const hasParkedClass = el.classList?.contains?.('st-dock-parked');
-        // 仅在真正被收纳盒停泊属性/预隐藏 clip-path/内联 pointer-events:none 锁死时才报错；
-        // 不把原插件自身外壳 CSS（如 om-fab-main 外层 pointer-events:none、内层按钮可点击）误报为锁死！
+        // 仅在真正被收纳盒停泊属性/预隐藏 clip-path/收纳盒施加的 !important 内联 pointer-events:none 锁死时才报错；
+        // 不把原插件自身外壳（如 om-fab-main 外层非 !important 的 pointer-events:none、内层按钮可点击）误报为锁死！
         const isActuallyLockedByDock =
           clipVal.includes('100%') ||
           snap.attrs.parked === '1' ||
           hasParkedClass ||
-          inlinePe === 'none';
+          (inlinePe === 'none' && inlinePePrio === 'important');
         if (isActuallyLockedByDock) {
           issues.push({
             severity: 'error',
@@ -5321,7 +5434,9 @@
       env: {
         userAgent: hostWin.navigator?.userAgent || '',
         viewport: `${vw}x${vh}`,
-        isTouch: ('ontouchstart' in hostWin) || ((hostWin.navigator?.maxTouchPoints || 0) > 0),
+        deviceProfile: getDeviceProfileKey(),
+        lastPointerType: lastUserPointerType || (isPrimaryTouchDevice() ? 'touch' : 'mouse'),
+        isTouch: isPrimaryTouchDevice(),
         dockedCount: dockedItems.size,
         rememberedCount: Object.keys(state.savedBalls || {}).length,
         releasedCount: releasedElements.size,
@@ -5391,14 +5506,24 @@
 
   function snapshotVisibleOverlays() {
     const set = new Set();
+    const checkAndAdd = (n) => {
+      if (!n || n.nodeType !== 1 || n.id === ROOT_ID) return;
+      try {
+        const cs = hostWin.getComputedStyle(n);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return;
+        const r = n.getBoundingClientRect();
+        if (r.width > 120 && r.height > 80) set.add(n);
+      } catch (_) {}
+    };
     try {
       const nodes = doc.querySelectorAll('body > *, #movingDivs > *, [role="dialog"], [aria-modal="true"]');
       for (const n of nodes) {
         if (!n || n.id === ROOT_ID) continue;
-        const cs = hostWin.getComputedStyle(n);
-        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
-        const r = n.getBoundingClientRect();
-        if (r.width > 120 && r.height > 80) set.add(n);
+        checkAndAdd(n);
+        if (n.shadowRoot) {
+          const srNodes = n.shadowRoot.querySelectorAll(':scope > *, [role="dialog"], [aria-modal="true"], [class*="panel" i], [class*="modal" i], [class*="drawer" i], [class*="popup" i]');
+          for (const sn of srNodes) checkAndAdd(sn);
+        }
       }
     } catch (_) {}
     return set;
@@ -6274,19 +6399,20 @@
 
   function positionOrb() {
     if (!orbEl) return;
-    const { vw, vh } = getViewportSize();
+    const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
     const { w, h, margin } = getOrbDimensions();
+    const pos = getActiveOrbPosition();
     const topMargin = 10;
-    const topPx = Math.max(topMargin, Math.min(vh - h - topMargin, Math.round(state.topRatio * vh)));
+    const topPx = Math.max(topMargin, Math.min(vh - h - topMargin, Math.round(pos.topRatio * vh)));
 
-    orbEl.style.top = `${topPx}px`;
-    if (state.side === 'left') {
-      orbEl.style.left = `${margin}px`;
+    orbEl.style.top = `${offsetTop + topPx}px`;
+    if (pos.side === 'left') {
+      orbEl.style.left = `${offsetLeft + margin}px`;
       orbEl.style.right = 'auto';
       orbEl.classList.add('side-left');
       orbEl.classList.remove('side-right');
     } else {
-      orbEl.style.left = `${vw - w - margin}px`;
+      orbEl.style.left = `${offsetLeft + Math.max(margin, vw - w - margin)}px`;
       orbEl.style.right = 'auto';
       orbEl.classList.add('side-right');
       orbEl.classList.remove('side-left');
@@ -6695,7 +6821,7 @@
           try {
             const t = resolveClickTarget(item.el);
             const r = t.getBoundingClientRect();
-            dispatchTapSequence(t, r.left + r.width / 2 || 20, r.top + r.height / 2 || 20, item.el);
+            dispatchTapSequence(t, r.left + r.width / 2 || 20, r.top + r.height / 2 || 20, item.el, e.pointerType || lastUserPointerType);
           } catch (err) {
             recordDiagError('ERR_REPARENT_FALLBACK_CLICK', 'slotEl.click', `直移槽位补发点击失败: ${sig}`, err, { sig });
           }
@@ -6733,7 +6859,7 @@
       if (state.autoCollapse) {
         setPanelOpen(false);
       }
-      triggerOriginalElement(item);
+      triggerOriginalElement(item, e.pointerType || lastUserPointerType);
     });
 
     dockedItems.set(sig, item);
@@ -7387,8 +7513,9 @@
       const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
       const rect = orbEl.getBoundingClientRect();
       const centerX = rect.left + rect.width / 2 - offsetLeft;
-      state.side = centerX < vw / 2 ? 'left' : 'right';
-      state.topRatio = Math.max(0.02, Math.min(0.92, (rect.top - offsetTop) / Math.max(1, vh)));
+      const nextSide = centerX < vw / 2 ? 'left' : 'right';
+      const nextRatio = Math.max(0.02, Math.min(0.92, (rect.top - offsetTop) / Math.max(1, vh)));
+      saveActiveOrbPosition(nextSide, nextRatio);
       saveState();
       positionOrb();
       scheduleIdleHide();
@@ -7480,11 +7607,13 @@
     }, { passive: false });
 
     // 不传入 { signal } 选项对象，兼容旧版 iOS Safari / Android WebView（cleanup() 中已显式 removeEventListener）
+    doc.addEventListener('pointerdown', onTrackPointerType, { capture: true, passive: true });
     doc.addEventListener('pointerdown', onOutsidePointerDown, false);
     doc.addEventListener('keydown', onKeyDown, false);
     hostWin.addEventListener('error', onDiagWinError, false);
     hostWin.addEventListener('unhandledrejection', onDiagRejection, false);
     hostWin.addEventListener('resize', schedulePositionOrb, false);
+    hostWin.addEventListener('orientationchange', schedulePositionOrb, false);
     hostWin.visualViewport?.addEventListener('resize', schedulePositionOrb, false);
     hostWin.visualViewport?.addEventListener('scroll', schedulePositionOrb, false);
   }
@@ -7556,11 +7685,13 @@
       hostWin.removeEventListener(evt, onPickSuppressEvent, true);
     }
 
+    doc.removeEventListener('pointerdown', onTrackPointerType, true);
     doc.removeEventListener('pointerdown', onOutsidePointerDown);
     doc.removeEventListener('keydown', onKeyDown);
     hostWin.removeEventListener('error', onDiagWinError);
     hostWin.removeEventListener('unhandledrejection', onDiagRejection);
     hostWin.removeEventListener('resize', schedulePositionOrb);
+    hostWin.removeEventListener('orientationchange', schedulePositionOrb);
     hostWin.visualViewport?.removeEventListener('resize', schedulePositionOrb);
     hostWin.visualViewport?.removeEventListener('scroll', schedulePositionOrb);
     window.removeEventListener('pagehide', cleanup);
