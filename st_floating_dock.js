@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v2.0.3 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
+ * 玻璃收纳盒 v2.0.4 (SillyTavern 悬浮球 & 灵动岛双模毛玻璃收纳框架)
  * 适用环境：酒馆助手 (JS-Slash-Runner) 全局脚本
  * 核心特性：
  *  1. 固定脚本 ID，导入新版 JSON 直接覆盖升级旧版并保留个人配置
@@ -35,10 +35,17 @@
     } catch (_) {}
   }
 
-  const SCRIPT_VERSION = '2.0.3';
+  const SCRIPT_VERSION = '2.0.4';
   const HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
   const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
   const BUILTIN_CHANGELOG = [
+    {
+      version: '2.0.4',
+      date: '2026-12-09',
+      items: [
+        '【热更新校验兼容换行符差异】SHA-256 完整性校验同时兼容原始字节与统一换行符（LF + 去除首尾空白）后的哈希，彻底解决 GitHub 网页版自动补末尾换行符或 Windows CRLF 转换导致热更新校验误报失败的问题。',
+      ],
+    },
     {
       version: '2.0.3',
       date: '2026-12-09',
@@ -4334,7 +4341,12 @@
         throw new Error('下载的脚本内容校验未通过');
       }
       const actualSha256 = sha256HexSync(code);
-      if (updateRuntime.expectedSha256 && actualSha256 !== updateRuntime.expectedSha256) {
+      const normalizedSha256 = sha256HexSync(code.replace(/\r\n/g, '\n').trim());
+      if (
+        updateRuntime.expectedSha256 &&
+        actualSha256 !== updateRuntime.expectedSha256 &&
+        normalizedSha256 !== updateRuntime.expectedSha256
+      ) {
         throw new Error('脚本 SHA-256 完整性校验未通过，已中止热更新');
       }
       // 语法预检，防止损坏文件写入缓存
