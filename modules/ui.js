@@ -174,6 +174,10 @@ export function injectStyles() {
       -webkit-clip-path: inset(100%) !important;
       pointer-events: none !important;
     }
+    .st-dock-parked *,
+    [data-st-dock-parked="1"] * {
+      pointer-events: none !important;
+    }
 
     @keyframes stVinylSpin {
       from { transform: rotate(0deg); }
@@ -439,13 +443,15 @@ export function injectStyles() {
       box-shadow: var(--dock-shadow);
       color: var(--dock-text);
       pointer-events: none;
+      visibility: hidden;
       opacity: 0;
       transform: scale(0.92) translateY(6px);
-      transition: opacity 0.24s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: opacity 0.24s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.24s;
       overflow: hidden;
       z-index: 99951;
     }
-    .st-dock-panel.is-open { pointer-events: auto; opacity: 1; transform: scale(1) translateY(0); }
+    .st-dock-panel.is-open { pointer-events: auto; visibility: visible; opacity: 1; transform: scale(1) translateY(0); transition: opacity 0.24s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s; }
+    .st-dock-panel:not(.is-open) * { pointer-events: none !important; }
    /* 诊断与错误日志页完全同步美化设置的毛玻璃底色、透明度、模糊度、圆角与主题配色 */
   .st-dock-panel.is-diag-mode {
       background: var(--dock-bg);
@@ -1050,8 +1056,9 @@ export function injectStyles() {
     }
     .st-dock-custom-img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
     .st-dock-mirror-wrap { display: flex; align-items: center; justify-content: center; transform-origin: center center; transform: scale(calc(var(--mirror-base-scale, 1) * var(--dock-icon-scale, 1))); flex-shrink: 0; pointer-events: none; }
-    .st-dock-slot-stage.is-native-reparent { pointer-events: auto !important; }
-    .st-dock-native-wrap { display: flex; align-items: center; justify-content: center; transform-origin: center center; transform: scale(calc(var(--native-base-scale, 1) * var(--dock-icon-scale, 1))); flex-shrink: 0; pointer-events: auto; }
+    .st-dock-panel.is-open .st-dock-slot-stage.is-native-reparent { pointer-events: auto !important; }
+    .st-dock-native-wrap { display: flex; align-items: center; justify-content: center; transform-origin: center center; transform: scale(calc(var(--native-base-scale, 1) * var(--dock-icon-scale, 1))); flex-shrink: 0; pointer-events: none; }
+    .st-dock-panel.is-open .st-dock-native-wrap { pointer-events: auto; }
       #${ROOT_ID} .st-dock-native-wrap > [data-st-dock-reparented="1"] { position: relative !important; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; margin: 0 !important; z-index: auto !important; transform: none !important; }
     .st-dock-slot, .st-dock-orb { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
     .st-dock-footer { padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)); }
