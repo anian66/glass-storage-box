@@ -71,10 +71,18 @@ export const FORBIDDEN_ANCESTOR_SELECTOR = [
   '#tt-startup-failure',
   '.streaming-display',
   '.app-use-cursor',
+  '.st-chatu8-click-trigger-overlay',
+  '.st-chatu8-click-trigger-bubble',
+  '.st-chatu8-popup-overlay',
+  '.st-chatu8-position-modal-overlay',
+  '.st-chatu8-summary-overlay',
+  '.st-chatu8-placeholder-menu',
+  '.st-chatu8-tag-actions-menu',
+  '.st-chatu8-image-process-menu',
   '[data-st-dock-ignore="true"]',
 ].join(',');
 
-export const EXCLUDED_TOKEN_RE = /(drawer-content|toast|toastr|swal|sweet-alert|banner|context-?menu|backdrop|inline-?edit|local-?edit|partial-?edit|le-block|mes_text|mes_block|resize-handle|page-nav|edge-panel-root|capture-mode-overlay|captured-balls-container|streaming-display|tauritavern-perf-hud|tt-embedded-runtime|tt-startup-|app-use-cursor)/i;
+export const EXCLUDED_TOKEN_RE = /(drawer-content|toast|toastr|swal|sweet-alert|banner|context-?menu|backdrop|inline-?edit|local-?edit|partial-?edit|le-block|mes_text|mes_block|resize-handle|page-nav|edge-panel-root|capture-mode-overlay|captured-balls-container|streaming-display|tauritavern-perf-hud|tt-embedded-runtime|tt-startup-|app-use-cursor|st-chatu8-click-trigger|st-chatu8-popup-overlay|st-chatu8-position-modal|st-chatu8-summary-overlay|st-chatu8-placeholder-menu|st-chatu8-tag-actions-menu|st-chatu8-image-process-menu)/i;
 
 export const ACTION_BTN_TEXT_RE = /^(×|✕|✖|x|close|关闭|取消|确认|保存|确定|ok|cancel)$/i;
 
@@ -119,7 +127,7 @@ export const NON_DOCK_PANEL_HOST_IDS = new Set([
   'wb-all-worldbooks-panel',
   'wb-frequent-entries-panel',
 ]);
-const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove))|\.wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)\b/i;
+const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove))|\.(wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)|st-chatu8-click-trigger-(overlay|bubble|button)|st-chatu8-popup-overlay)\b/i;
 
 export function isInsideNonDockPanelHost(el) {
   if (!el || el.nodeType !== 1) return false;
