@@ -127,10 +127,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '2.3.4';
+export const SCRIPT_VERSION = '2.3.5';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '2.3.5',
+    date: '2026-12-10',
+    items: [
+      '【错误日志面板风格同步】诊断与错误日志面板全面同步外观美化设置，恢复与主面板一致的毛玻璃底色、透明度、磨砂模糊度、圆角大小与强调色，代码片段与排查报告框自适应浅色/深色及自定义色调。',
+      '【盒内图标形状美化】收纳盒内悬浮窗图标默认统一为方形，并在美化板块新增「方形、棱形、圆形、六芒星形、平行四边形」五种图标形状一键切换，单项编辑器也支持跟随美化或单独覆写。',
+  ],
+},
   {
     version: '2.3.4',
     date: '2026-12-10',
@@ -501,8 +509,16 @@ export const defaultAppearance = {
   iconFrostBlur: 0,      // 0 ~ 5 px 图标毛玻璃覆层高斯模糊度
   iconFrostOpacity: 0,   // 0 ~ 0.65 图标毛玻璃覆层雾白浓度
   iconSize: 46,          // 28 ~ 64 px 盒内图标大小
+  iconShape: 'square',   // 'square' | 'diamond' | 'circle' | 'hexagram' | 'parallelogram'
 };
 
+export const ICON_SHAPES = [
+  { id: 'square', label: '方形' },
+  { id: 'diamond', label: '棱形' },
+  { id: 'circle', label: '圆形' },
+  { id: 'hexagram', label: '六芒星形' },
+  { id: 'parallelogram', label: '平行四边形' },
+];
 export const ICON_FROST_PRESETS = [
   { id: 'off', label: '关闭', blur: 0, opacity: 0 },
   { id: 'mist', label: '轻雾', blur: 1.0, opacity: 0.16 },
@@ -592,7 +608,17 @@ export function sanitizeAppearance(rawAp) {
     iconFrostBlur: numIn(ap.iconFrostBlur, 0, 5, defaultAppearance.iconFrostBlur),
     iconFrostOpacity: numIn(ap.iconFrostOpacity, 0, 0.65, defaultAppearance.iconFrostOpacity),
     iconSize: numIn(ap.iconSize, 28, 64, defaultAppearance.iconSize),
+    iconShape: ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.iconShape : defaultAppearance.iconShape,
   };
+}
+
+export function resolveEffectiveIconShape(custom) {
+  const globalShape = ICON_SHAPES.some((s) => s.id === state.appearance.iconShape)
+    ? state.appearance.iconShape
+    : defaultAppearance.iconShape;
+if (!custom || !custom.shape || custom.shape === 'inherit') return globalShape;
+  if (custom.shape === 'rounded' && !custom.shapeExplicit) return globalShape;
+  return custom.shape;
 }
 
 export const ICON_IDB_NAME = 'st_glass_storage_box_icons_v1';
