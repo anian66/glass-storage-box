@@ -9,8 +9,8 @@
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "785a03b28daba9893d8766032bd7258cfd90e7d6191e5a0e0ff8477a4b8f2ad2",
-  "changelog": [ 
+  "sha256": "11fa905def9d58989d8e03ac1b657929415caef6dbbee510d28d9732fd2e4891",
+  "changelog": [
     {
       "version": "2.3.5",
       "date": "2026-12-10",
@@ -18,7 +18,7 @@
         "新增：盒内图标默认方形，美化里可换棱形、圆形、六芒星、平行四边形；错误日志页同步毛玻璃外观。",
         "修复：修好世界书切换器显示不全，以及收起盒子后点屏幕空白处会误触弹窗的问题。"
       ]
-      },
+    },
     {
       "version": "2.3.4",
       "date": "2026-12-10",
