@@ -762,7 +762,7 @@ export function renderDiagnosticsPanelContent() {
               <div class="st-diag-test-row">
                 <div class="st-diag-test-meta" title="${escapeAttr(it.sig)}">
                   <strong>${escapeHtml(it.label)}</strong>
-                  <span class="st-diag-muted">共检查 ${res.env.dockedCount} 个图标</span>
+                  <span class="st-diag-muted"> · ${it.dockMode === 'reparent' ? '原生直移' : '镜像代理'}</span>
                   ${it.lastTriggerTrace?.liveTestNoResponse ? '<span style="color:#ef4444;font-weight:600;"> · 未响应</span>' : ''}
                 </div>
                 <button type="button" class="st-chip-btn" data-diag-test-sig="${escapeAttr(it.sig)}">测试点击</button>
