@@ -251,7 +251,7 @@ export function ensureParkedStyleInRoot(el) {
   try {
     const st = doc.createElement('style');
     st.setAttribute(SHADOW_STYLE_ATTR, 'true');
-    st.textContent = `.st-dock-parked, [data-st-dock-parked="1"] { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; }`;
+    st.textContent = `.st-dock-parked, [data-st-dock-parked="1"] { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; pointer-events: none !important; } .st-dock-parked *, [data-st-dock-parked="1"] * { pointer-events: none !important; }`;
     root.appendChild(st);
     injectedShadowRoots.add(root);
   } catch (_) {}
