@@ -2004,7 +2004,7 @@ export function renderAppearancePanel() {
   const currentFrostBlur = Number(ap.iconFrostBlur) || 0;
   const currentFrostOpacity = Number(ap.iconFrostOpacity) || 0;
   const currentIconSize = Number(ap.iconSize) || 46;
-
+const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.iconShape : defaultAppearance.iconShape;
   dom.settingsViewEl.innerHTML = `
     <div class="st-dock-field">
       <span class="st-dock-field-label">启动收纳策略（防重复抓取与插件冲突）</span>
@@ -2130,7 +2130,18 @@ export function renderAppearancePanel() {
         <input type="color" data-ap="accentHex" value="${escapeAttr(ap.accentHex)}" style="width:28px;height:22px;border:none;background:none;cursor:pointer;padding:0;" />
       </div>
     </div>
-
+    <div class="st-dock-field">
+      <span class="st-dock-field-label">盒内图标形状（默认统一为方形）</span>
+      <div class="st-chip-group">
+        ${ICON_SHAPES.map((s) => `
+          <button type="button" class="st-chip-btn st-shape-chip${currentIconShape === s.id ? ' is-active' : ''}" data-icon-shape="${s.id}">
+            <span class="st-shape-dot" data-shape-preview="${s.id}" aria-hidden="true"></span>
+            <span>${s.label}</span>
+            </button>
+            `).join('')}
+            </div>
+            </div>
+            
     <div class="st-dock-field">
       <div class="st-dock-field-row">
         <span class="st-dock-field-label">盒内图标大小</span>
@@ -2193,7 +2204,15 @@ export function renderAppearancePanel() {
     applyAppearanceVars();
     renderAppearancePanel();
   });
-
+  dom.settingsViewEl.querySelectorAll('[data-icon-shape]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.appearance.iconShape = btn.dataset.iconShape;
+      saveState();
+      applyAppearanceVars();
+      renderAppearancePanel();
+      });
+    });
+  
   dom.settingsViewEl.querySelectorAll('[data-icon-frost-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const preset = ICON_FROST_PRESETS.find((p) => p.id === btn.dataset.iconFrostPreset);
@@ -2319,9 +2338,11 @@ export function renderItemEditor(sig) {
   const currentIcon = state.customIcons[sig] || {
     type: item.isIsland && item.autoPreset ? 'preset' : 'native',
     preset: item.autoPreset || 'island',
-    shape: 'rounded',
   };
-
+  const currentItemShape = (currentIcon.shape && currentIcon.shape !== 'inherit' && !(currentIcon.shape === 'rounded' && !currentIcon.shapeExplicit))
+    ? currentIcon.shape
+    : 'inherit';
+  
   const preferredMode = state.itemModes?.[sig] || 'auto';
   const reparentBlockReason = getNativeReparentBlockReason(item.el, sig, item.hostId, item.isIsland, item.autoPreset, 'reparent');
   const effectiveSelectedMode = preferredMode === 'reparent' && reparentBlockReason ? 'mirror' : preferredMode;
@@ -2365,9 +2386,18 @@ export function renderItemEditor(sig) {
     <div class="st-dock-field">
       <span class="st-dock-field-label">图标形状</span>
       <div class="st-chip-group">
-        ${[['rounded', '圆角方形'], ['circle', '圆形'], ['raw', '无裁切']].map(([val, txt]) => `
-          <button type="button" class="st-chip-btn${(currentIcon.shape || 'rounded') === val ? ' is-active' : ''}" data-ed-shape="${val}">${txt}</button>
-        `).join('')}
+        ${[
+          ['inherit', '跟随美化'],
+          ['square', '方形'],
+          ['diamond', '棱形'],
+          ['circle', '圆形'],
+          ['hexagram', '六芒星形'],
+          ['parallelogram', '平行四边形'],
+          ['rounded', '圆角方形'],
+          ['raw', '无裁切'],
+          ].map(([val, txt]) => `
+          <button type="button" class="st-chip-btn${currentItemShape === val ? ' is-active' : ''}" data-ed-shape="${val}">${txt}</button>
+          `).join('')}
       </div>
     </div>
 
@@ -2398,7 +2428,7 @@ export function renderItemEditor(sig) {
 
   const ensureCustom = () => {
     if (!state.customIcons[sig]) {
-      state.customIcons[sig] = { type: 'native', shape: 'rounded' };
+      state.customIcons[sig] = { type: 'native' };
     }
     return state.customIcons[sig];
   };
@@ -2451,7 +2481,15 @@ export function renderItemEditor(sig) {
 
   dom.itemEditorEl.querySelectorAll('[data-ed-shape]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      ensureCustom().shape = btn.dataset.edShape;
+      const val = btn.dataset.edShape;
+      const cfg = ensureCustom();
+      if (val === 'inherit') {
+        delete cfg.shape;
+        delete cfg.shapeExplicit;
+        } else {
+        cfg.shape = val;
+        cfg.shapeExplicit = true;
+      }
       saveState();
       renderItemIcon(item);
       renderItemEditor(sig);
