@@ -276,6 +276,7 @@ export function init() {
     if (es && typeof es.on === 'function') {
       [
         et.EXTENSIONS_FIRST_LOAD || 'extensions_first_load',
+        et.EXTENSION_SETTINGS_LOADED || 'extension_settings_loaded',
         et.APP_READY || 'app_ready',
         et.CHAT_CHANGED || 'chat_id_changed',
         et.SETTINGS_UPDATED || 'settings_updated',

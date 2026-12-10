@@ -127,10 +127,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '2.3.5';
+export const SCRIPT_VERSION = '2.3.6';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '2.3.6',
+    date: '2026-12-10',
+    items: [
+      '新增：适配 TT 酒馆，自动避开它自带的流式小条和系统悬浮窗。',
+      '修复：修好 TT 酒馆插件排队加载时，后出来的悬浮球漏收或失灵的问题。',
+    ],
+  },
   {
     version: '2.3.5',
     date: '2026-12-10',
@@ -488,6 +496,10 @@ export const EXCLUDED_IDS = new Set([
   'extensions_settings',
   'extensions_settings2',
   'capture-mode-overlay',
+  'tt-embedded-runtime-iframe-parking-lot',
+  'tauritavern-perf-hud',
+  'tt-startup-status-overlay',
+  'tt-startup-failure',
 ]);
 export const STYLE_ID = 'st-glass-dock-style';
 export const SHADOW_STYLE_ATTR = 'data-st-dock-shadow-style';

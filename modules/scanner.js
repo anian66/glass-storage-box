@@ -65,10 +65,16 @@ export const FORBIDDEN_ANCESTOR_SELECTOR = [
   '.swal2-container',
   '.popup',
   '.drawer-content',
+  '#tt-embedded-runtime-iframe-parking-lot',
+  '#tauritavern-perf-hud',
+  '#tt-startup-status-overlay',
+  '#tt-startup-failure',
+  '.streaming-display',
+  '.app-use-cursor',
   '[data-st-dock-ignore="true"]',
 ].join(',');
 
-export const EXCLUDED_TOKEN_RE = /(drawer-content|toast|toastr|swal|sweet-alert|banner|context-?menu|backdrop|inline-?edit|local-?edit|partial-?edit|le-block|mes_text|mes_block|resize-handle|page-nav|edge-panel-root|capture-mode-overlay|captured-balls-container)/i;
+export const EXCLUDED_TOKEN_RE = /(drawer-content|toast|toastr|swal|sweet-alert|banner|context-?menu|backdrop|inline-?edit|local-?edit|partial-?edit|le-block|mes_text|mes_block|resize-handle|page-nav|edge-panel-root|capture-mode-overlay|captured-balls-container|streaming-display|tauritavern-perf-hud|tt-embedded-runtime|tt-startup-|app-use-cursor)/i;
 
 export const ACTION_BTN_TEXT_RE = /^(×|✕|✖|x|close|关闭|取消|确认|保存|确定|ok|cancel)$/i;
 
