@@ -19,6 +19,7 @@ import {
   saveState,
   updatePreHideStyles,
   resolveItemCustomIconUrl,
+  resolveEffectiveIconShape,
   isSafeImageUrl,
   isPrimaryTouchDevice,
   setManagedTimeout,
@@ -544,7 +545,7 @@ export function mountNativeReparent(item) {
   const scale = Math.min(maxBox / origW, maxBox / origH, 1);
 
   const custom = state.customIcons[sig];
-  stageEl.dataset.shape = custom?.shape || 'rounded';
+  stageEl.dataset.shape = resolveEffectiveIconShape(custom);
   stageEl.classList.add('is-native-reparent');
   stageEl.innerHTML = '';
 
@@ -1068,7 +1069,7 @@ export function renderItemIcon(item) {
   if (!stageEl) return;
 
   const custom = state.customIcons[sig];
-  const shape = custom?.shape || 'rounded';
+  const shape = resolveEffectiveIconShape(custom);
   stageEl.dataset.shape = shape;
 
   // 若当前处于原生直移模式，且用户未设置自定义图片/预设覆盖，保留真节点不被 innerHTML 清空
