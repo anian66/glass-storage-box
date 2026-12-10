@@ -106,7 +106,14 @@ export const TARGETED_FLOATING_SELECTOR = [
 
 // 某些悬浮插件会把按钮与完整工作面板放在同一个 Shadow DOM 宿主中。
 // 这些面板内部的工具栏/标签按钮不是独立悬浮窗，禁止进入收纳扫描。
-export const NON_DOCK_PANEL_HOST_IDS = new Set(['sp-modal-root']);
+export const NON_DOCK_PANEL_HOST_IDS = new Set([
+  'sp-modal-root',
+  'worldbook-switcher-simple-menu',
+  'worldbook-switcher-mobile-menu',
+  'wb-all-worldbooks-panel',
+  'wb-frequent-entries-panel',
+]);
+const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove))|\.wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)\b/i;
 
 export function isInsideNonDockPanelHost(el) {
   if (!el || el.nodeType !== 1) return false;
@@ -140,7 +147,7 @@ function purgeRememberedPanelEntries() {
   // 先释放旧版本已经错误收纳的面板内按钮，恢复其插件原始状态。
   for (const [sig, item] of Array.from(dockedItems.entries())) {
     const blockedByHostId = NON_DOCK_PANEL_HOST_IDS.has(item?.hostId || '');
-    if (blockedByHostId || isInsideNonDockPanelHost(item?.el)) {
+    if (blockedByHostId || NON_DOCK_LEGACY_SIG_RE.test(sig) || isInsideNonDockPanelHost(item?.el)) {
       try { undockElement(sig, false); } catch (_) {}
       removeRememberedPanelEntry(sig);
       changed = true;
@@ -148,7 +155,7 @@ function purgeRememberedPanelEntries() {
   }
   // 迁移旧版本保存的 Shadow DOM 内部面板按钮指纹，避免启动时再次尝试恢复。
   for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
-    if (NON_DOCK_PANEL_HOST_IDS.has(fp?.hostId || '')) {
+    if (NON_DOCK_PANEL_HOST_IDS.has(fp?.hostId || '') || NON_DOCK_LEGACY_SIG_RE.test(sig) || NON_DOCK_LEGACY_SIG_RE.test(fp?.id ? `#${fp.id}` : '')) {
       removeRememberedPanelEntry(sig);
       changed = true;
     }
@@ -1109,6 +1116,13 @@ export function inspectContainerElement(el) {
     }
     if (!containsEditableInput(el)) {
       return;
+    }
+    // 若容器本身是有实体背景的可见弹出菜单/工作面板（非透明外壳），绝不向下穿透拆收其内部按钮
+    if (!isTransparentWrapper(el)) {
+      try {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 180 && r.height >= 120) return;
+      } catch (_) {}
     }
   }
 
