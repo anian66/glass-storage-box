@@ -9,6 +9,7 @@ import {
   BUILTIN_CHANGELOG,
   ROOT_ID,
   STYLE_ID,
+  ICON_SHAPES,
   ICON_FROST_PRESETS,
   PRESET_ICONS,
   TINT_PRESETS,
@@ -30,6 +31,7 @@ import {
   deleteIconFromIdb,
   getItemIconIdbKey,
   resolveStoredIconUrl,
+  resolveEffectiveIconShape,
   isPrimaryTouchDevice,
   getActiveOrbPosition,
   saveActiveOrbPosition,
@@ -83,34 +85,34 @@ export function applyAppearanceVars() {
   const radius = Math.max(10, Math.min(32, Number(ap.radius) || 22));
   const cols = [3, 4, 5].includes(Number(ap.columns)) ? Number(ap.columns) : 3;
   const acc = hexToRgb(ap.accentHex || '#8b5e3c');
-  // 诊断页关闭实时 backdrop-filter 以保护手机 GPU；将色调和透明度强度合成为不透底实色。
-  const surface = mode === 'dark' ? { r: 28, g: 30, b: 38 } : { r: 255, g: 255, b: 255 };
-  const diagRgb = {
-    r: Math.round(r * opacity + surface.r * (1 - opacity)),
-    g: Math.round(g * opacity + surface.g * (1 - opacity)),
-    b: Math.round(b * opacity + surface.b * (1 - opacity)),
-  };
-  // 图标卡片/输入框/诊断卡片也跟随自定义底色，不再只改变最外层面板。
-  const tileOpacity = mode === 'dark' ? 0.09 : 0.52;
-  const tileHoverOpacity = mode === 'dark' ? 0.17 : 0.86;
+  // 图标卡片/输入框/诊断页代码区统一跟随外观主题、色调与圆角设置。
+const tileOpacity = mode === 'dark' ? 0.09 : 0.52;
+const tileHoverOpacity = mode === 'dark' ? 0.17 : 0.86;
+const cardRadius = Math.max(8, Math.min(18, Math.round(radius * 0.56)));
+const codeBg = mode === 'dark'
+    ? `rgba(${Math.round(r * 0.25)}, ${Math.round(g * 0.25)}, ${Math.round(b * 0.25)}, 0.42)`
+ : `rgba(${Math.round(r * 0.92)}, ${Math.round(g * 0.92)}, ${Math.round(b * 0.92)}, ${Math.min(0.84, opacity + 0.08).toFixed(2)})`;
   const orbShape = ORB_SHAPES.some((s) => s.id === ap.orbShape) ? ap.orbShape : 'squircle';
-  const orbScale = Math.max(0.75, Math.min(1.45, Number(ap.orbScale) || 1));
-  const orbOpacity = Math.max(0.25, Math.min(1, Number(ap.orbOpacity) || 0.86));
-  const iconFrostBlur = Math.max(0, Math.min(5, Number(ap.iconFrostBlur) || 0));
-  const iconFrostOpacity = Math.max(0, Math.min(0.65, Number(ap.iconFrostOpacity) || 0));
-  const iconSize = Math.max(28, Math.min(64, Number(ap.iconSize) || 46));
-  const hasIconFrost = iconFrostBlur > 0.05 || iconFrostOpacity > 0.01;
+const orbScale = Math.max(0.75, Math.min(1.45, Number(ap.orbScale) || 1));
+const orbOpacity = Math.max(0.25, Math.min(1, Number(ap.orbOpacity) || 0.86));
+const iconFrostBlur = Math.max(0, Math.min(5, Number(ap.iconFrostBlur) || 0));
+const iconFrostOpacity = Math.max(0, Math.min(0.65, Number(ap.iconFrostOpacity) || 0));
+const iconSize = Math.max(28, Math.min(64, Number(ap.iconSize) || 46));
+const iconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.iconShape : defaultAppearance.iconShape;
+const hasIconFrost = iconFrostBlur > 0.05 || iconFrostOpacity > 0.01;
 
-  dom.rootEl.setAttribute('data-theme', mode);
-  dom.rootEl.setAttribute('data-cols', String(cols));
-  dom.rootEl.setAttribute('data-icon-frost', hasIconFrost ? 'on' : 'off');
-  dom.rootEl.style.setProperty('--dock-bg', `rgba(${r}, ${g}, ${b}, ${opacity.toFixed(2)})`);
-  dom.rootEl.style.setProperty('--dock-bg-strong', `rgba(${r}, ${g}, ${b}, ${strongOpacity.toFixed(2)})`);
-  dom.rootEl.style.setProperty('--dock-diag-bg', `rgb(${diagRgb.r}, ${diagRgb.g}, ${diagRgb.b})`);
-  dom.rootEl.style.setProperty('--dock-tile-bg', `rgba(${r}, ${g}, ${b}, ${tileOpacity.toFixed(2)})`);
-  dom.rootEl.style.setProperty('--dock-tile-hover', `rgba(${r}, ${g}, ${b}, ${tileHoverOpacity.toFixed(2)})`);
-  dom.rootEl.style.setProperty('--dock-blur', `${blur}px`);
-  dom.rootEl.style.setProperty('--dock-radius', `${radius}px`);
+dom.rootEl.setAttribute('data-theme', mode);
+dom.rootEl.setAttribute('data-cols', String(cols));
+dom.rootEl.setAttribute('data-icon-frost', hasIconFrost ? 'on' : 'off');
+dom.rootEl.setAttribute('data-icon-shape', iconShape);
+dom.rootEl.style.setProperty('--dock-bg', `rgba(${r}, ${g}, ${b}, ${opacity.toFixed(2)})`);
+dom.rootEl.style.setProperty('--dock-bg-strong', `rgba(${r}, ${g}, ${b}, ${strongOpacity.toFixed(2)})`);
+dom.rootEl.style.setProperty('--dock-tile-bg', `rgba(${r}, ${g}, ${b}, ${tileOpacity.toFixed(2)})`);
+dom.rootEl.style.setProperty('--dock-tile-hover', `rgba(${r}, ${g}, ${b}, ${tileHoverOpacity.toFixed(2)})`);
+dom.rootEl.style.setProperty('--dock-code-bg', codeBg);
+dom.rootEl.style.setProperty('--dock-blur', `${blur}px`);
+dom.rootEl.style.setProperty('--dock-radius', `${radius}px`);
+dom.rootEl.style.setProperty('--dock-card-radius', `${cardRadius}px`);
   dom.rootEl.style.setProperty('--dock-cols', String(cols));
   dom.rootEl.style.setProperty('--dock-accent', ap.accentHex || '#8b5e3c');
   dom.rootEl.style.setProperty('--dock-accent-rgb', `${acc.r}, ${acc.g}, ${acc.b}`);
@@ -148,7 +150,11 @@ export function applyAppearanceVars() {
     }
     positionOrb();
   }
-
+  for (const [sig, item] of dockedItems.entries()) {
+    if (item?.stageEl) {
+      item.stageEl.dataset.shape = resolveEffectiveIconShape(state.customIcons[sig]);
+    }
+  }
   renderOrbIcon();
 }
 
@@ -440,18 +446,16 @@ export function injectStyles() {
       z-index: 99951;
     }
     .st-dock-panel.is-open { pointer-events: auto; opacity: 1; transform: scale(1) translateY(0); }
-    /* 诊断长列表页临时关闭实时 backdrop-filter，彻底避免手机端滚动触发 GPU 合成器死锁 */
-    .st-dock-panel.is-diag-mode {
-      backdrop-filter: none !important;
-      -webkit-backdrop-filter: none !important;
-      /* 不透出底层页面；跟随外观设置的主题、色调、透明度强度。 */
-      background: var(--dock-diag-bg, var(--dock-bg-strong));
+   /* 诊断与错误日志页完全同步美化设置的毛玻璃底色、透明度、模糊度、圆角与主题配色 */
+  .st-dock-panel.is-diag-mode {
+      background: var(--dock-bg);
+      backdrop-filter: blur(var(--dock-blur)) saturate(180%);
+      -webkit-backdrop-filter: blur(var(--dock-blur)) saturate(180%);
       border-radius: var(--dock-radius);
-      border-color: var(--dock-border);
+      border: 1px solid var(--dock-border);
       box-shadow: var(--dock-shadow);
       color: var(--dock-text);
     }
-
     .st-dock-header {
       display: flex;
       align-items: center;
@@ -699,11 +703,13 @@ export function injectStyles() {
       justify-content: space-between;
       gap: 8px;
       padding: 9px 11px;
-      border-radius: 12px;
+      border-radius: var(--dock-card-radius, 12px);
       background: var(--dock-tile-bg);
       border: 1px solid var(--dock-border-soft);
       font-size: 12px;
+      color: var(--dock-text);
     }
+    .st-diag-muted { color: var(--dock-text-muted); }
     .st-diag-summary-stats {
       display: flex;
       flex-wrap: wrap;
@@ -736,7 +742,7 @@ export function injectStyles() {
     }
     .st-diag-card {
       padding: 9px 10px;
-      border-radius: 12px;
+      border-radius: var(--dock-card-radius, 12px);
       background: var(--dock-tile-bg);
       border: 1px solid var(--dock-border-soft);
       border-left: 3px solid var(--dock-accent);
@@ -745,37 +751,43 @@ export function injectStyles() {
       gap: 5px;
       font-size: 11.5px;
       line-height: 1.5;
+      color: var(--dock-text);
+      transition: background 0.18s ease, border-color 0.18s ease;
     }
+    .st-diag-card:hover { background: var(--dock-tile-hover); border-color: var(--dock-border); }
     .st-diag-card.is-error { border-left-color: #ef4444; }
     .st-diag-card.is-warn { border-left-color: #f59e0b; }
-    .st-diag-card.is-info { border-left-color: #3b82f6; }
+    .st-diag-card.is-info { border-left-color: var(--dock-accent);}
     .st-diag-card-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
       font-weight: 600;
+      color: var(--dock-text);
     }
     .st-diag-code-badge { white-space: nowrap; flex-shrink: 0;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 10px;
       padding: 1px 6px;
       border-radius: 6px;
-      background: rgba(120, 120, 130, 0.14);
+      background: rgba(var(--dock-ink-rgb), 0.08);
+      border: 1px solid var(--dock-border-soft);
       color: var(--dock-text-muted);
     }
     .st-diag-card-sol {
       padding: 5px 8px;
-      border-radius: 8px;
+      border-radius: calc(var(--dock-card-radius, 12px) - 3px);
       background: var(--dock-accent-soft);
       color: var(--dock-text);
     }
     .st-diag-snippet {
       margin: 0;
       padding: 6px 8px;
-      border-radius: 8px;
-      background: rgba(15, 23, 42, 0.88);
-      color: #e2e8f0;
+      border-radius: calc(var(--dock-card-radius, 12px) - 3px);
+      border: 1px solid var(--dock-border-soft);
+      background: var(--dock-code-bg, rgba(var(--dock-ink-rgb), 0.06));
+      color: var(--dock-text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 10.5px;
       line-height: 1.45;
@@ -795,11 +807,14 @@ export function injectStyles() {
       justify-content: space-between;
       gap: 6px;
       padding: 6px 9px;
-      border-radius: 10px;
+      border-radius: var(--dock-card-radius, 12px);
       background: var(--dock-tile-bg);
       border: 1px solid var(--dock-border-soft);
       font-size: 11.5px;
+      color: var(--dock-text);
+      transition: background 0.18s ease, border-color 0.18s ease;
     }
+    .st-diag-test-row:hover { background: var(--dock-tile-hover); border-color: var(--dock-border); }
     .st-diag-test-meta {
       min-width: 0;
       flex: 1;
@@ -812,10 +827,10 @@ export function injectStyles() {
       min-height: 120px;
       max-height: 190px;
       padding: 8px;
-      border-radius: 10px;
+      border-radius: calc(var(--dock-card-radius, 12px) - 2px);
       border: 1px solid var(--dock-border-soft);
-      background: rgba(15, 23, 42, 0.88);
-      color: #e2e8f0;
+      background: var(--dock-code-bg, rgba(var(--dock-ink-rgb), 0.06));
+      color: var(--dock-text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 10.5px;
       line-height: 1.45;
