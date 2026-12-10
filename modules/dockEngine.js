@@ -1194,6 +1194,10 @@ export function resolveClickTarget(el) {
 
   // 兼容 DIV/SPAN 外壳型悬浮球（如 div#om-fab-main 内嵌 div#om-fab-main-btn）：下钻查找真实可点击子元素
   try {
+    let selfCursorPointer = false;
+    if (!selfPointerNone) {
+      try { selfCursorPointer = hostWin.getComputedStyle(el)?.cursor === 'pointer'; } catch (_) {}
+    }
     const descendants = el.querySelectorAll ? Array.from(el.querySelectorAll('*')).slice(0, 24) : [];
     let bestCand = null;
     let bestScore = -1;
@@ -1206,7 +1210,7 @@ export function resolveClickTarget(el) {
       if (typeof child.onclick === 'function' || hasFrameworkClickProps(child)) score += 6;
       const idCls = `${child.id || ''} ${typeof child.className === 'string' ? child.className : ''}`;
       if (/(?:^|[-_])(btn|button|fab|trigger|toggle|open|handle|orb)(?:$|[-_])/i.test(idCls)) score += 4;
-      if (ccs.cursor === 'pointer') score += 3;
+      if (ccs.cursor === 'pointer' && (selfPointerNone || !selfCursorPointer)) score += 3;
       if (selfPointerNone) score += 2;
       if (score > bestScore && score >= 3) {
         bestScore = score;
@@ -1278,7 +1282,7 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
   const countVisibleDialogs = () => {
     try {
       let c = 0;
-      for (const n of doc.querySelectorAll('[role="dialog"], [aria-modal="true"], .modal, .drawer')) {
+      for (const n of doc.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"], .modal, .drawer')) {
         if (n.id === 'st-glass-dock-root') continue;
         const cs = hostWin.getComputedStyle(n);
         if (cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0) c++;
@@ -1290,13 +1294,41 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
   };
   const beforeDialogs = isTouchInput ? countVisibleDialogs() : 0;
 
+  const withSafeSyntheticPointerCapture = (fn) => {
+    const proto = hostWin.Element?.prototype;
+    if (!proto) return fn();
+    const origSet = proto.setPointerCapture;
+    const origRel = proto.releasePointerCapture;
+    try {
+      if (typeof origSet === 'function') {
+        proto.setPointerCapture = function safeSetPointerCapture(pid) {
+          try { return origSet.call(this, pid); } catch (err) {
+            if (err?.name === 'NotFoundError' || err?.name === 'InvalidPointerId') return;
+            throw err;
+          }
+        };
+      }
+      if (typeof origRel === 'function') {
+        proto.releasePointerCapture = function safeReleasePointerCapture(pid) {
+          try { return origRel.call(this, pid); } catch (err) {
+            if (err?.name === 'NotFoundError' || err?.name === 'InvalidPointerId') return;
+            throw err;
+          }
+        };
+      }
+      return fn();
+    } finally {
+      if (typeof origSet === 'function') proto.setPointerCapture = origSet;
+      if (typeof origRel === 'function') proto.releasePointerCapture = origRel;
+    }
+  };
   let pointerHandled = false;
   if (typeof hostWin.PointerEvent === 'function') {
     try {
       const pd = new hostWin.PointerEvent('pointerdown', {
         ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 1,
       });
-      target.dispatchEvent(pd);
+      withSafeSyntheticPointerCapture(() => target.dispatchEvent(pd));
       dispatched.push('pointerdown');
     } catch (_) {}
   }
@@ -1336,7 +1368,7 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
       const pu = new hostWin.PointerEvent('pointerup', {
         ...baseOpts, pointerId: 1, pointerType: pType, isPrimary: true, buttons: 0,
       });
-      const notPrevented = target.dispatchEvent(pu);
+      const notPrevented = withSafeSyntheticPointerCapture(() => target.dispatchEvent(pu));
       dispatched.push('pointerup');
       if (!notPrevented || pu.defaultPrevented) pointerHandled = true;
     } catch (_) {}
@@ -1368,6 +1400,7 @@ export function unlockPointerForDispatch(el) {
     // 关键修复：必须同时移除 .st-dock-parked 与 data-st-dock-parked="1"，否则属性选择器 [data-st-dock-parked="1"] 仍会强制 pointer-events: none !important
     el.classList.remove('st-dock-parked');
     el.removeAttribute('data-st-dock-parked');
+    el.setAttribute('data-st-dock-open', '1');
     if (prevPe && prevPe.pe) {
       el.style.setProperty('pointer-events', prevPe.pe, prevPe.pePrio);
     } else {
@@ -1732,6 +1765,37 @@ export function dockElement(el, forceManual = false, meta = {}) {
     parkEl(el);
   }
 
+  let reparentPostTapScheduled = false;
+  const scheduleReparentPostTap = () => {
+    if (reparentPostTapScheduled) return;
+    reparentPostTapScheduled = true;
+    setManagedTimeout(() => { reparentPostTapScheduled = false; }, 120);
+    // 若原生直移节点点击后在自身内部展开成了大面板，在 120ms 与 320ms 双窗口检测并自动切换为镜像代理，避免动画延迟漏检
+    const checkReparentExpanded = () => {
+      if (runtime.isCleanedUp || !item.el || !item.el.isConnected || item.dockMode !== 'reparent') return;
+      if (isElementExpandedPanel(item.el)) {
+        switchItemDockMode(item, 'mirror');
+        item.expandedOpen = true;
+        item.collapseMissCount = 0;
+        item.expandGraceUntil = Date.now() + 900;
+        unparkEl(item.el);
+      }
+    };
+    setManagedTimeout(checkReparentExpanded, 120);
+    setManagedTimeout(checkReparentExpanded, 320);
+    if (state.autoCollapse) {
+      setManagedTimeout(() => { if (!runtime.isCleanedUp) setPanelOpen(false); }, 60);
+    }
+  };
+
+  slotEl.addEventListener('pointerup', (e) => {
+    if (runtime.isSortMode || item.dockMode !== 'reparent') return;
+    if (e.target.closest?.('.st-dock-slot-badge-btn')) return;
+    if (e.target === item.el || (item.el.contains && item.el.contains(e.target))) {
+      scheduleReparentPostTap();
+    }
+  }, true);
+
   slotEl.addEventListener('click', (e) => {
     if (runtime.isSortMode) return;
     if (e.target.closest('.st-dock-slot-badge-btn')) return;
@@ -1764,22 +1828,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
         targetId: item.el?.id || '',
         newRuntimeErrors: diagRuntimeErrors.length - errBefore,
       };
-      // 若原生直移节点点击后在自身内部展开成了大面板，在 120ms 与 320ms 双窗口检测并自动切换为镜像代理，避免动画延迟漏检
-      const checkReparentExpanded = () => {
-        if (runtime.isCleanedUp || !item.el || !item.el.isConnected || item.dockMode !== 'reparent') return;
-        if (isElementExpandedPanel(item.el)) {
-          switchItemDockMode(item, 'mirror');
-          item.expandedOpen = true;
-          item.collapseMissCount = 0;
-          item.expandGraceUntil = Date.now() + 900;
-          unparkEl(item.el);
-        }
-      };
-      setManagedTimeout(checkReparentExpanded, 120);
-      setManagedTimeout(checkReparentExpanded, 320);
-      if (state.autoCollapse) {
-        setManagedTimeout(() => { if (!runtime.isCleanedUp) setPanelOpen(false); }, 60);
-      }
+      scheduleReparentPostTap();
       return;
     }
 
