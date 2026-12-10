@@ -721,7 +721,7 @@ export function renderDiagnosticsPanelContent() {
           ${errCount > 0 ? `<span class="st-diag-pill is-error">需处理 ${errCount}</span>` : ''}
           ${warnCount > 0 ? `<span class="st-diag-pill is-warn">小注意 ${warnCount}</span>` : ''}
           ${errCount === 0 && warnCount === 0 ? `<span class="st-diag-pill is-ok">一切正常</span>` : ''}
-          <span style="opacity:0.72;">共检查 ${res.env.dockedCount} 个图标</span>
+          <span class="st-diag-muted">共检查 ${res.env.dockedCount} 个图标</span>
         </div>
         <button type="button" class="st-dock-ghost-btn" data-diag-action="rescan" style="padding:4px 9px;font-size:11px;">重新体检</button>
       </div>
@@ -762,7 +762,7 @@ export function renderDiagnosticsPanelContent() {
               <div class="st-diag-test-row">
                 <div class="st-diag-test-meta" title="${escapeAttr(it.sig)}">
                   <strong>${escapeHtml(it.label)}</strong>
-                  <span style="opacity:0.65;"> · ${it.dockMode === 'reparent' ? '原生直移' : '镜像代理'}</span>
+                  <span class="st-diag-muted">共检查 ${res.env.dockedCount} 个图标</span>
                   ${it.lastTriggerTrace?.liveTestNoResponse ? '<span style="color:#ef4444;font-weight:600;"> · 未响应</span>' : ''}
                 </div>
                 <button type="button" class="st-chip-btn" data-diag-test-sig="${escapeAttr(it.sig)}">测试点击</button>
