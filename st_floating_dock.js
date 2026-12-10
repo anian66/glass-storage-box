@@ -493,6 +493,59 @@ export function init() {
     }
   };
 
+  const isLikelyHiddenFloatingBall = (node) => {
+    if (!node || node.nodeType !== 1 || node.id === ROOT_ID) return false;
+    if (isHardForbiddenZone(node) || isElParked(node)) return false;
+    try {
+      const idCls = `${node.id || ''} ${typeof node.className === 'string' ? node.className : ''}`;
+      const hasBallHint =
+        node.hasAttribute?.('data-floating-ball') ||
+        node.hasAttribute?.('data-floating') ||
+        /(floating[-_]?ball|float[-_]?ball|float[-_]?btn|esg-ball|fab)/i.test(idCls);
+      if (!hasBallHint) return false;
+      const cs = hostWin.getComputedStyle(node);
+      return Boolean(cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0));
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const watchDelayedVisibleBall = (node) => {
+    if (!isLikelyHiddenFloatingBall(node)) return;
+    try {
+      let done = false;
+      let timerId = null;
+      const stop = () => {
+        if (done) return;
+        done = true;
+        if (timerId !== null) {
+          try { hostWin.clearTimeout(timerId); } catch (_) {}
+          managedTimers.delete(timerId);
+          timerId = null;
+        }
+        try { obs.disconnect(); } catch (_) {}
+        extraObservers.delete(obs);
+      };
+      const obs = new MutationObserver(() => {
+        if (runtime.isCleanedUp || !node.isConnected || isElParked(node)) {
+          stop();
+          return;
+        }
+        try {
+          const cs = hostWin.getComputedStyle(node);
+          if (cs && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0) {
+            stop();
+            queueIncrementalInspect(node);
+          }
+        } catch (_) {
+          stop();
+        }
+      });
+      obs.observe(node, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+      extraObservers.add(obs);
+      timerId = setManagedTimeout(stop, 120000);
+    } catch (_) {}
+  };
   const onTopMutation = (mutations) => {
     if (runtime.isInternalReparenting) return;
     let needFallbackScan = false;
@@ -506,6 +559,7 @@ export function init() {
           tryImmediateRebind(added);
           // 对新挂载到顶层的扩展/脚本容器始终做一次轻量增量探测，避免默认 rememberOnlyMode 下新装插件彻底无法自动收纳
           queueIncrementalInspect(added);
+          watchDelayedVisibleBall(added);
           if (autoMode || pendingRemembered) {
             watchExtensionRoot(added);
           }
