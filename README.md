@@ -1,6 +1,6 @@
 # 玻璃收纳盒 (Glass Storage Box)
 
-适用于 SillyTavern（酒馆）的悬浮球 & 灵动岛毛玻璃收纳扩展（v2.3.3，ES Modules 模块化架构）。
+适用于 SillyTavern（酒馆）的悬浮球 & 灵动岛毛玻璃收纳扩展（v2.3.5，ES Modules 模块化架构）。
 
 ## 安装方式（SillyTavern 原生扩展）
 
