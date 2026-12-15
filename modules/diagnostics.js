@@ -40,7 +40,8 @@ import {
   pruneDeadItems,
   undockElement,
 } from './dockEngine.js';
-import { switchSubView } from './ui.js';
+import { invokeAction } from '../src/core/serviceBridge.js';
+const switchSubView = (...args) => invokeAction('ui:switchSubView', ...args);
 
 const DOCK_ORIGIN_RE = /(st_floating_dock|glass-storage-box|st-glass-dock|st-dock|modules\/(?:state|scanner|dockEngine|ui|diagnostics)\.js)/i;
 

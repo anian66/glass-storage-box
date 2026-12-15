@@ -2,6 +2,12 @@
  * state.js — 宿主环境、持久化状态、IndexedDB 图标库与共享运行时上下文
  */
 
+import { CURRENT_SCHEMA_VERSION } from '../src/core/migrations.js';
+import { loadMigratedState, writeJsonStorage, removeStorageKey } from '../src/core/storage.js';
+import { eventBus } from '../src/core/eventBus.js';
+
+export { CURRENT_SCHEMA_VERSION };
+
 export const hostWin = (() => {
   try {
     if (window.parent && window.parent !== window && window.parent.document) {
@@ -127,10 +133,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '2.3.6';
+export const SCRIPT_VERSION = '3.0.0';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
-export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
+export const DEFAULT_UPDATE_SOURCE = 'anian66/Glass-Storage-Box-3.0'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.0',
+    date: '2026-12-14',
+    items: [
+      '新增：升级为统一管理中心，能一站管世界书、预设、正则、脚本和悬浮球，还加了备份恢复与权限保护。',
+      '修复：修好模块互相缠绕和卸载残留监听的问题，升级老数据更稳、不怕丢设置。',
+    ],
+  },
   {
     version: '2.3.6',
     date: '2026-12-10',
@@ -453,9 +467,7 @@ export function isAllowedUpdateUrl(urlStr) {
 
 // 安全收口：已移除高危的 localStorage + new Function 热补丁机制（SillyTavern 扩展原生自带 auto_update）。
 // 启动时仅静默清理旧版本遗留的热补丁缓存，释放 localStorage 空间。
-try {
-  hostWin.localStorage.removeItem(LEGACY_HOTPATCH_KEY);
-} catch (_) {}
+removeStorageKey(hostWin?.localStorage, LEGACY_HOTPATCH_KEY);
 
 
 runtime.updateRuntime = {
@@ -539,6 +551,7 @@ export const ICON_FROST_PRESETS = [
 ];
 
 export const defaultState = {
+  schemaVersion: CURRENT_SCHEMA_VERSION,
   side: 'right',
   topRatio: 0.42,
   devicePositions: {},
@@ -558,6 +571,9 @@ export const defaultState = {
   hasCompletedFirstScan: false,
   savedBalls: {},
   itemModes: {},
+  legacySigToId: {},
+  relations: { categories: {}, tags: {}, favorites: [], recents: [] },
+  customEntries: [],
   updateSource: DEFAULT_UPDATE_SOURCE,
   lastUpdateCheck: 0,
   appearance: { ...defaultAppearance },
@@ -852,11 +868,7 @@ export function isSafeImageUrl(rawUrl) {
   }
 }
 
-export function loadState() {
-  try {
-    const raw = hostWin.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...defaultState, appearance: { ...defaultAppearance } };
-    const p = JSON.parse(raw);
+export function normalizeLoadedState(p) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) {
       return { ...defaultState, appearance: { ...defaultAppearance } };
     }
@@ -900,10 +912,22 @@ export function loadState() {
       hasCompletedFirstScan: Boolean(p.hasCompletedFirstScan || cleanOrder.length > 0 || Object.keys(cleanSavedBalls).length > 0),
       savedBalls: cleanSavedBalls,
       itemModes: sanitizePlainRecord(p.itemModes),
+      legacySigToId: sanitizePlainRecord(p.legacySigToId, 500),
+      relations: (p.relations && typeof p.relations === 'object' && !Array.isArray(p.relations))
+        ? p.relations
+        : { categories: {}, tags: {}, favorites: [], recents: [] },
+      customEntries: Array.isArray(p.customEntries) ? p.customEntries.slice(0, 200) : [],
       updateSource: sanitizeUpdateSource(p.updateSource),
       lastUpdateCheck: Number.isFinite(Number(p.lastUpdateCheck)) ? Number(p.lastUpdateCheck) : 0,
+      schemaVersion: Number.isInteger(Number(p.schemaVersion)) ? Number(p.schemaVersion) : CURRENT_SCHEMA_VERSION,
       appearance: sanitizeAppearance(p.appearance),
     };
+}
+
+export function loadState() {
+  try {
+    const res = loadMigratedState(hostWin.localStorage, STORAGE_KEY, normalizeLoadedState);
+    return res.state;
   } catch (_) {
     return { ...defaultState, appearance: { ...defaultAppearance } };
   }
@@ -1016,15 +1040,13 @@ export function hydrateStateFromScriptVars() {
 }
 
 export function saveState(syncVars = true) {
-  try {
-    hostWin.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch (err) {
-    if (!runtime.hasWarnedStorageQuota && (err?.name === 'QuotaExceededError' || err?.code === 22)) {
-      runtime.hasWarnedStorageQuota = true;
-      console.warn('[玻璃收纳盒] localStorage 存储空间已满，部分配置可能无法保存，建议清理冗余配置数据。', err);
-    }
+  const res = writeJsonStorage(hostWin.localStorage, STORAGE_KEY, state);
+  if (!res.ok && res.quotaExceeded && !runtime.hasWarnedStorageQuota) {
+    runtime.hasWarnedStorageQuota = true;
+    console.warn('[玻璃收纳盒] localStorage 存储空间已满，部分配置可能无法保存，建议清理冗余配置数据。', res.error);
   }
   if (syncVars) syncStateToScriptVars();
+  eventBus.emit('state:saved', { syncVars });
 }
 
 // ==================== 预设功能图标库 ====================

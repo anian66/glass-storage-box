@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "2.3.6",
-  "homePage": "https://github.com/anian66/glass-storage-box",
+  "version": "3.0.0",
+  "homePage": "https://github.com/anian66/Glass-Storage-Box-3.0",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "b01ed14d509c5962487d0e12b7f8cae0c82815deb3ba9b9fa87dc34442c80171",
+  "sha256": "7af665e8354eee4650bd43bed97481921dbd7a0bcbd2eec227fc9509b22978c8",
   "changelog": [
+    {
+      "version": "3.0.0",
+      "date": "2026-12-14",
+      "items": [
+        "新增：升级为统一管理中心，能一站管世界书、预设、正则、脚本和悬浮球，还加了备份恢复与权限保护。",
+        "修复：修好模块互相缠绕和卸载残留监听的问题，升级老数据更稳、不怕丢设置。"
+      ]
+    },
     {
       "version": "2.3.6",
       "date": "2026-12-10",
@@ -302,5 +310,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-12-10"
+  "updatedAt": "2026-12-14"
 }

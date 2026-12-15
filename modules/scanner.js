@@ -15,17 +15,28 @@ import {
   updatePreHideStyles,
   getViewportSize,
 } from './state.js';
-import {
-  dockElement,
-  undockElement,
-  isElParked,
-  hasEmbeddedPopupOrPanel,
-  flushDirtyIcons,
-  syncExpandedStates,
-  reconcileReleasedElements,
-  pruneDeadItems,
-} from './dockEngine.js';
-import { updateCounts } from './ui.js';
+import { isElParked } from '../src/core/domGuards.js';
+import { invokeAction } from '../src/core/serviceBridge.js';
+
+const dockElement = (...args) => invokeAction('dock:dockElement', ...args);
+const undockElement = (...args) => invokeAction('dock:undockElement', ...args);
+const flushDirtyIcons = (...args) => invokeAction('dock:flushDirtyIcons', ...args);
+const syncExpandedStates = (...args) => invokeAction('dock:syncExpandedStates', ...args);
+const reconcileReleasedElements = (...args) => invokeAction('dock:reconcileReleasedElements', ...args);
+const pruneDeadItems = (...args) => invokeAction('dock:pruneDeadItems', ...args);
+const updateCounts = (...args) => invokeAction('ui:updateCounts', ...args);
+
+export function hasEmbeddedPopupOrPanel(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.children && el.children.length > 8) return true;
+  if (hasLargeVisibleChild(el, 0)) return true;
+  try {
+    if (el.querySelector && el.querySelector('[role="dialog"], [aria-modal="true"], [class*="panel" i], [class*="modal" i], [class*="drawer" i], [class*="popup" i]')) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
 
 export { EXCLUDED_IDS };
 

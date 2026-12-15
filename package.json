@@ -1,0 +1,9 @@
+{
+  "name": "glass-storage-box",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/p1_core.test.mjs && node tests/p2_models_registry.test.mjs && node tests/p3_resources.test.mjs && node tests/p4_extensions_adapters.test.mjs && node tests/p5_management_ui.test.mjs && node tests/p6_actions_security_diagnostics.test.mjs && node tests/p7_release_regression.test.mjs"
+  }
+}

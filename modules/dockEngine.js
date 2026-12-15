@@ -39,18 +39,23 @@ import {
   buildBallFingerprint,
   promoteToClickableFloatingOwner,
   scanFloatingElements,
+  hasEmbeddedPopupOrPanel,
 } from './scanner.js';
-import { recordDiagError } from './diagnostics.js';
-import {
-  insertSlotByOrder,
-  updateCounts,
-  updateReleasedBar,
-  setPanelOpen,
-  renderItemEditor,
-  switchSubView,
-  applyFolderFilter,
-  schedulePositionOrb,
-} from './ui.js';
+import { isElParked } from '../src/core/domGuards.js';
+import { invokeAction } from '../src/core/serviceBridge.js';
+import { eventBus } from '../src/core/eventBus.js';
+
+export { isElParked, hasEmbeddedPopupOrPanel };
+
+const recordDiagError = (...args) => invokeAction('diag:recordError', ...args);
+const insertSlotByOrder = (...args) => invokeAction('ui:insertSlotByOrder', ...args);
+const updateCounts = (...args) => invokeAction('ui:updateCounts', ...args);
+const updateReleasedBar = (...args) => invokeAction('ui:updateReleasedBar', ...args);
+const setPanelOpen = (...args) => invokeAction('ui:setPanelOpen', ...args);
+const renderItemEditor = (...args) => invokeAction('ui:renderItemEditor', ...args);
+const switchSubView = (...args) => invokeAction('ui:switchSubView', ...args);
+const applyFolderFilter = (...args) => invokeAction('ui:applyFolderFilter', ...args);
+const schedulePositionOrb = (...args) => invokeAction('ui:schedulePositionOrb', ...args);
 
 export function watchDockedElementStyle(el) {
   if (!el || el.nodeType !== 1 || elementStyleObservers.has(el)) return;
@@ -210,10 +215,6 @@ export function unparkEl(el) {
   try { elementStyleObservers.get(el)?.takeRecords?.(); } catch (_) {}
 }
 
-export function isElParked(el) {
-  if (!el || el.nodeType !== 1) return false;
-  return el.classList.contains('st-dock-parked') || el.getAttribute('data-st-dock-parked') === '1' || el.getAttribute('data-st-dock-reparented') === '1';
-}
 
 
 
@@ -382,17 +383,6 @@ export function hasFrameworkVdomMarker(el) {
   return false;
 }
 
-export function hasEmbeddedPopupOrPanel(el) {
-  if (!el || el.nodeType !== 1) return false;
-  if (el.children && el.children.length > 8) return true;
-  if (hasLargeVisibleChild(el, 0)) return true;
-  try {
-    if (el.querySelector && el.querySelector('[role="dialog"], [aria-modal="true"], [class*="panel" i], [class*="modal" i], [class*="drawer" i], [class*="popup" i]')) {
-      return true;
-    }
-  } catch (_) {}
-  return false;
-}
 
 const REPARENT_BREAKER_WINDOW_MS = 1000;
 const REPARENT_BREAKER_MAX_OPS = 6;
@@ -1844,6 +1834,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
   });
 
   dockedItems.set(sig, item);
+  eventBus.emit('dock:itemDocked', item);
 
   // 记录四维指纹，确保「收纳一次永久记住」
   const fp = buildBallFingerprint(el, sig, hostId, sourceType);
@@ -1881,6 +1872,7 @@ export function undockElement(sig, addToIgnore = false) {
 
   slotEl.remove();
   dockedItems.delete(sig);
+  eventBus.emit('dock:itemUndocked', { sig });
   pruneContainerObservers();
 
   if (addToIgnore) {
