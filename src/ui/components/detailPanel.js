@@ -41,6 +41,9 @@ export function renderDetailPanelHtml(item, { categories = [] } = {}) {
     caps.includes('switch') ? `<button type="button" class="st-hub-btn" data-action="switch">安全切换</button>` : '',
     caps.includes('toggle') ? `<button type="button" class="st-hub-btn" data-action="toggle">切换启用</button>` : '',
     caps.includes('run') ? `<button type="button" class="st-hub-btn" data-action="run">运行脚本</button>` : '',
+    item.type === 'floating-ui' && item.state?.available && (item.metadata?.legacySig || item.metadata?.extra?.legacySig)
+      ? `<button type="button" class="st-hub-btn" data-action="release-floating">移出并不再自动收纳</button>`
+      : '',
     `<button type="button" class="st-hub-btn" data-action="toggle-favorite">${item.state?.favorite ? '取消收藏' : '加入收藏'}</button>`,
     `<button type="button" class="st-hub-btn" data-action="remove-index">仅移除收纳索引</button>`,
   ].filter(Boolean).join('');
