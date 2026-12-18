@@ -133,10 +133,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.0';
+export const SCRIPT_VERSION = '3.0.1';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
-export const DEFAULT_UPDATE_SOURCE = 'anian66/Glass-Storage-Box-3.0'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
+export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.1',
+    date: '2026-12-19',
+    items: [
+      '新增：单项编辑与管理中心可直接把悬浮球移出并不再自动收纳，同时自检新旧双开冲突。',
+      '修复：大幅优化手机触屏点按灵敏度、盒内脚本点击失灵、工具栏按键误吞与自动更新地址。',
+    ],
+  },
   {
     version: '3.0.0',
     date: '2026-12-14',
@@ -557,7 +565,7 @@ export const defaultState = {
   devicePositions: {},
   autoHide: true,
   autoCollapse: true,
-  doubleTapWake: true,
+  doubleTapWake: false,
   activeFolder: 'all',
   folders: [],
   itemFolders: {},
@@ -604,7 +612,9 @@ export function sanitizePlainRecord(obj, maxEntries = 300) {
 
 export function sanitizeUpdateSource(rawSource) {
   const s = String(rawSource || '').trim();
-  if (!s) return DEFAULT_UPDATE_SOURCE;
+  if (!s || /^(?:https?:\/\/github\.com\/)?anian66\/Glass-Storage-Box-3\.0(?:\.git|\/)?$/i.test(s)) {
+    return DEFAULT_UPDATE_SOURCE;
+  }
   if (/^(?:https?:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/)?$/i.test(s)) {
     return s;
   }
