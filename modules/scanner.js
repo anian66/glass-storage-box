@@ -46,7 +46,8 @@ export const EXCLUDED_TAGS = new Set([
 ]);
 
 export const EXCLUDED_ROLES = new Set([
-  'dialog', 'alertdialog', 'status', 'alert', 'log', 'tooltip', 'menu', 'listbox', 'textbox', 'separator', 'slider',
+  'dialog', 'alertdialog', 'status', 'alert', 'log', 'tooltip', 'menu', 'menubar', 'menuitem',
+  'toolbar', 'tablist', 'tab', 'navigation', 'listbox', 'textbox', 'separator', 'slider',
 ]);
 
 export const FORBIDDEN_ANCESTOR_SELECTOR = [
@@ -80,6 +81,14 @@ export const FORBIDDEN_ANCESTOR_SELECTOR = [
   '#tauritavern-perf-hud',
   '#tt-startup-status-overlay',
   '#tt-startup-failure',
+  '[id^="tauritavern-"]',
+  '[id^="worldbook-switcher-"][id$="-menu"]',
+  '[id^="wb-"][id$="-panel"]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="toolbar"]',
+  '[role="tablist"]',
+  '[aria-modal="true"]',
   '.streaming-display',
   '.app-use-cursor',
   '.st-chatu8-click-trigger-overlay',
@@ -172,7 +181,8 @@ function purgeRememberedPanelEntries() {
   // 先释放旧版本已经错误收纳的面板内按钮，恢复其插件原始状态。
   for (const [sig, item] of Array.from(dockedItems.entries())) {
     const blockedByHostId = NON_DOCK_PANEL_HOST_IDS.has(item?.hostId || '');
-    if (blockedByHostId || NON_DOCK_LEGACY_SIG_RE.test(sig) || isInsideNonDockPanelHost(item?.el)) {
+    const isAutoToolbarChild = !state.manualSelectors.includes(sig) && isInsideToolbarOrPanelGroup(item?.el);
+    if (blockedByHostId || NON_DOCK_LEGACY_SIG_RE.test(sig) || isInsideNonDockPanelHost(item?.el) || isAutoToolbarChild) {
       try { undockElement(sig, false); } catch (_) {}
       removeRememberedPanelEntry(sig);
       changed = true;
@@ -360,7 +370,8 @@ export function findElementByFingerprint(fp) {
 }
 
 export function isSavedBallCoveredByDocked(sig, fp) {
-  if (dockedItems.has(sig)) return true;
+  const existing = dockedItems.get(sig);
+  if (existing && isDockedElementAlive(existing.el)) return true;
   if (!fp || dockedItems.size === 0) return false;
   const fpId = typeof fp.elementId === 'string' ? fp.elementId : '';
   let fpEl = null;
@@ -533,6 +544,63 @@ export function isTextHeavyContent(el) {
   return false;
 }
 
+// 保护工作面板与多按钮工具栏（如 TT 酒馆工具栏、世界书切换条）内部的功能按键，防止被拆散误吞
+export function isInsideToolbarOrPanelGroup(el) {
+  if (!el || el.nodeType !== 1) return false;
+  let cur = el.parentElement;
+  for (let depth = 0; cur && depth < 5; depth++) {
+    if (
+      cur === doc.body ||
+      cur === doc.documentElement ||
+      cur.id === 'sheld' ||
+      cur.id === 'movingDivs' ||
+      cur.id === ROOT_ID
+    ) {
+      break;
+    }
+    try {
+      const cs = hostWin.getComputedStyle(cur);
+      if (cs && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0) {
+        const role = (cur.getAttribute?.('role') || '').toLowerCase();
+        if (role === 'toolbar' || role === 'tablist' || role === 'menubar' || role === 'dialog') {
+          return true;
+        }
+        if (!isTransparentWrapper(cur)) {
+          const r = cur.getBoundingClientRect();
+          const isPanelOrBarSize = (r.width > 180 && r.height >= 32) || (r.height > 180 && r.width >= 32);
+          if (isPanelOrBarSize && cur.children && cur.children.length >= 2) {
+            // 统计该非透明面板/横条内可见的交互兄弟控件数量；若存在 >=2 个并排/同组交互控件，说明是工具栏或面板内部按键
+            let interactiveSiblings = 0;
+            const directChildren = Array.from(cur.children).slice(0, 20);
+            for (const ch of directChildren) {
+              if (!ch || ch.nodeType !== 1 || isElParked(ch)) continue;
+              const ccs = hostWin.getComputedStyle(ch);
+              if (!ccs || ccs.display === 'none' || ccs.visibility === 'hidden' || parseFloat(ccs.opacity) === 0) continue;
+              const cr = ch.getBoundingClientRect();
+              if (cr.width < 16 || cr.height < 16) continue;
+              const cRole = (ch.getAttribute?.('role') || '').toLowerCase();
+              const isCtrl =
+                ch.tagName === 'BUTTON' ||
+                ch.tagName === 'A' ||
+                ch.tagName === 'INPUT' ||
+                ch.tagName === 'SELECT' ||
+                cRole === 'button' ||
+                cRole === 'tab' ||
+                ccs.cursor === 'pointer' ||
+                Boolean(ch.querySelector?.('button, [role="button"], [role="tab"], input, select'));
+              if (isCtrl && ++interactiveSiblings >= 2) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 export function isExcludedElement(el) {
   if (isForbiddenZone(el)) return true;
   if (el.getAttribute('aria-modal') === 'true') return true;
@@ -545,6 +613,8 @@ export function isExcludedElement(el) {
 
   const txt = (el.textContent || '').trim();
   if (txt && ACTION_BTN_TEXT_RE.test(txt) && !el.querySelector('img')) return true;
+
+  if (isInsideToolbarOrPanelGroup(el)) return true;
 
   return false;
 }
@@ -1146,7 +1216,7 @@ export function inspectContainerElement(el) {
     if (!isTransparentWrapper(el)) {
       try {
         const r = el.getBoundingClientRect();
-        if (r.width >= 180 && r.height >= 120) return;
+        if ((r.width >= 180 && r.height >= 32) || (r.height >= 180 && r.width >= 32)) return;
       } catch (_) {}
     }
   }
