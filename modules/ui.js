@@ -73,6 +73,7 @@ import {
   isElParked,
 } from './dockEngine.js';
 import { renderDiagnosticsPanel, syncDiagBadge, onDiagWinError, onDiagRejection } from './diagnostics.js';
+import { invokeAction } from '../src/core/serviceBridge.js';
 
 export function applyAppearanceVars() {
   if (!dom.rootEl) return;
@@ -338,6 +339,12 @@ export function injectStyles() {
     .st-dock-orb.is-dragging { transition: none !important; opacity: 0.95 !important; }
     .st-dock-orb.is-idle.side-right { transform: translateX(calc(22px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.62); border-radius: 16px 6px 6px 16px; }
     .st-dock-orb.is-idle.side-left { transform: translateX(calc(-22px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.62); border-radius: 6px 16px 16px 6px; }
+    @media (pointer: coarse) {
+      .st-dock-orb.is-idle.side-right { transform: translateX(calc(14px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.72); }
+      .st-dock-orb.is-idle.side-left { transform: translateX(calc(-14px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.72); }
+      .st-dock-orb[data-shape="circle"].is-idle.side-right { transform: translateX(calc(16px * var(--orb-scale, 1))); }
+      .st-dock-orb[data-shape="circle"].is-idle.side-left { transform: translateX(calc(-16px * var(--orb-scale, 1))); }
+    }
     @media (hover: hover) and (pointer: fine) {
       .st-dock-orb.is-idle:hover { transform: translateX(0); opacity: var(--orb-opacity, 0.86); }
     }
@@ -1060,7 +1067,8 @@ export function injectStyles() {
     .st-dock-native-wrap { display: flex; align-items: center; justify-content: center; transform-origin: center center; transform: scale(calc(var(--native-base-scale, 1) * var(--dock-icon-scale, 1))); flex-shrink: 0; pointer-events: none; }
     .st-dock-panel.is-open .st-dock-native-wrap { pointer-events: auto; }
       #${ROOT_ID} .st-dock-native-wrap > [data-st-dock-reparented="1"] { position: relative !important; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; margin: 0 !important; z-index: auto !important; transform: none !important; }
-    .st-dock-slot, .st-dock-orb { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    .st-dock-slot { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    .st-dock-orb { touch-action: none; -webkit-tap-highlight-color: transparent; }
     .st-dock-footer { padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)); }
     .st-dock-fallback-icon {
       width: 100%;
@@ -1394,6 +1402,14 @@ export function buildUI() {
         <span class="st-dock-count">0</span>
       </div>
       <div class="st-dock-actions">
+        <button type="button" class="st-dock-btn" data-action="hub" title="打开统一管理中心（世界书 / 预设 / 正则 / 脚本 / 悬浮窗）">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+          </svg>
+        </button>
         <button type="button" class="st-dock-btn" data-action="scan" title="重新扫描并同步图标">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
@@ -1458,7 +1474,7 @@ export function buildUI() {
         <span>点击后自动收起</span>
       </label>
       <label class="st-dock-toggle" title="勾选：贴边半隐时点两次再展开；取消勾选：点一次直接展开">
-        <input type="checkbox" data-setting="doubleTapWake" ${state.doubleTapWake !== false ? 'checked' : ''} />
+        <input type="checkbox" data-setting="doubleTapWake" ${state.doubleTapWake ? 'checked' : ''} />
         <span>点两次防误触</span>
       </label>
       <label class="st-dock-toggle">
@@ -1661,8 +1677,7 @@ export function renderFolderBar(force = false) {
     });
 
     if (tab.custom) {
-      btn.addEventListener('dblclick', async (e) => {
-        e.stopPropagation();
+      const promptRenameFolder = async () => {
         const next = await showInlinePrompt('重命名文件夹', tab.name, '最多 12 个字');
         if (next && next.trim()) {
           const f = state.folders.find((x) => x.id === tab.id);
@@ -1672,7 +1687,42 @@ export function renderFolderBar(force = false) {
             renderFolderBar();
           }
         }
+      };
+      btn.addEventListener('dblclick', async (e) => {
+        e.stopPropagation();
+        await promptRenameFolder();
       });
+      let pressTimer = null;
+      let pressMoved = false;
+      let pressStartX = 0;
+      let pressStartY = 0;
+      const clearPress = () => {
+        if (pressTimer) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+      };
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'touch') return;
+        if (e.target.closest?.('.st-folder-tab-del')) return;
+        pressMoved = false;
+        pressStartX = e.clientX;
+        pressStartY = e.clientY;
+        clearPress();
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          if (!pressMoved) promptRenameFolder();
+        }, 520);
+      });
+      btn.addEventListener('pointermove', (e) => {
+        if (!pressTimer) return;
+        if (Math.hypot(e.clientX - pressStartX, e.clientY - pressStartY) > 10) {
+          pressMoved = true;
+          clearPress();
+        }
+      });
+      btn.addEventListener('pointerup', clearPress);
+      btn.addEventListener('pointercancel', clearPress);
     }
 
     dom.folderBarEl.appendChild(btn);
@@ -1961,6 +2011,7 @@ export function renderUpdatesPanel() {
 
 
 export function switchSubView(viewName) {
+  if (viewName === 'settings') viewName = 'appearance';
   runtime.isSettingsOpen = viewName === 'appearance';
   runtime.isUpdatesOpen = viewName === 'updates';
   runtime.isDiagOpen = viewName === 'diagnostics';
@@ -2427,6 +2478,11 @@ export function renderItemEditor(sig) {
       </label>
     </div>
 
+    <div class="st-dock-field" style="margin-top:4px;">
+      <button type="button" class="st-dock-ghost-btn" data-ed-release style="color:#d9534f;border-color:rgba(217,83,79,0.38);text-align:center;">
+        移出收纳盒（保持屏幕直接显示，不再自动收纳）
+      </button>
+    </div>
     <div class="st-dock-field-row" style="margin-top:4px;">
       <button type="button" class="st-dock-ghost-btn" data-ed-back>返回</button>
       <button type="button" class="st-dock-primary-btn" data-ed-save>完成</button>
@@ -2553,6 +2609,10 @@ export function renderItemEditor(sig) {
     });
   }
 
+  dom.itemEditorEl.querySelector('[data-ed-release]')?.addEventListener('click', () => {
+    undockElement(sig, true);
+    switchSubView(null);
+  });
   dom.itemEditorEl.querySelector('[data-ed-back]')?.addEventListener('click', () => switchSubView(null));
   dom.itemEditorEl.querySelector('[data-ed-save]')?.addEventListener('click', () => {
     const nextLabel = (labelInput?.value || '').trim();
@@ -3167,6 +3227,8 @@ export function bindUIEvents() {
     clearIdleHide();
     const rect = dom.orbEl.getBoundingClientRect();
     orbDrag = {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType || 'mouse',
       startX: e.clientX,
       startY: e.clientY,
       origLeft: rect.left,
@@ -3244,7 +3306,10 @@ export function bindUIEvents() {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const action = btn.dataset.action;
-    if (action === 'scan') {
+    if (action === 'hub') {
+      setPanelOpen(false);
+      invokeAction('ui:openManagementCenter', 'overview');
+    } else if (action === 'scan') {
       restoreRememberedBalls({ force: true });
       scanFloatingElements();
       state.hasCompletedFirstScan = true;
