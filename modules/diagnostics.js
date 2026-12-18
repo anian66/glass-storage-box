@@ -406,7 +406,24 @@ export function runDiagnosticScan() {
     }
   }
 
-  // 2. 检测第三方收纳盒共存冲突
+  // 2. 检测新旧双开冲突与第三方收纳盒共存冲突
+  let rootCount = 0;
+  try {
+    rootCount = doc.querySelectorAll ? doc.querySelectorAll(`#${ROOT_ID}`).length : 0;
+  } catch (_) {}
+  if (rootCount > 1 || runtime.legacyDualScriptDetected) {
+    issues.push({
+      severity: 'error',
+      code: 'ERR_DUPLICATE_SELF_INSTANCE',
+      title: '检测到「玻璃收纳盒」旧版脚本与新版扩展同时开着',
+      sig: '',
+      targetName: '全局环境',
+      reason: '同时开启了酒馆助手里的旧版收纳盒脚本和顶部扩展版，两边一起抢同一个按钮会导致显示错乱或按键消失。',
+      solution: '请去「酒馆助手 (TavernHelper)」里关掉或删掉旧版玻璃收纳盒脚本，只保留扩展版并刷新页面。',
+      fixAction: null,
+      snippet: JSON.stringify({ rootCount, legacyDualScriptDetected: Boolean(runtime.legacyDualScriptDetected) }, null, 2),
+    });
+  }
   const conflictBoxes = [];
   for (const sel of ['.edge-panel-root', '#capture-mode-overlay', '#st-dock-manager', '.floating-dock-root']) {
     try {
