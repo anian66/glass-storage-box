@@ -3220,15 +3220,27 @@ export function setPickMode(active) {
 
 export function bindUIEvents() {
   let orbDrag = null;
+  let lastOrbPointerHandledAt = 0;
+
+  const activateOrbTap = (wasIdle) => {
+    if (wasIdle && Boolean(state.doubleTapWake)) {
+      clearIdleHide();
+      scheduleIdleHide();
+    } else {
+      clearIdleHide();
+      setPanelOpen(!runtime.isOpen);
+    }
+  };
 
   dom.orbEl.addEventListener('pointerdown', (e) => {
     if (e.button && e.button !== 0) return;
+    if (orbDrag && orbDrag.pointerId !== undefined && e.pointerId !== orbDrag.pointerId) return;
     const wasIdle = dom.orbEl.classList.contains('is-idle');
     clearIdleHide();
     const rect = dom.orbEl.getBoundingClientRect();
     orbDrag = {
       pointerId: e.pointerId,
-      pointerType: e.pointerType || 'mouse',
+      pointerType: e.pointerType || runtime.lastUserPointerType || (isPrimaryTouchDevice() ? 'touch' : 'mouse'),
       startX: e.clientX,
       startY: e.clientY,
       origLeft: rect.left,
@@ -3241,9 +3253,11 @@ export function bindUIEvents() {
 
   dom.orbEl.addEventListener('pointermove', (e) => {
     if (!orbDrag) return;
+    if (orbDrag.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== orbDrag.pointerId) return;
     const dx = e.clientX - orbDrag.startX;
     const dy = e.clientY - orbDrag.startY;
-    if (!orbDrag.moved && Math.hypot(dx, dy) > 6) {
+    const dragThreshold = (e.pointerType === 'touch' || orbDrag.pointerType === 'touch') ? 14 : 6;
+    if (!orbDrag.moved && Math.hypot(dx, dy) > dragThreshold) {
       orbDrag.moved = true;
       dom.orbEl.classList.add('is-dragging');
     }
@@ -3267,33 +3281,41 @@ export function bindUIEvents() {
     scheduleIdleHide();
   };
 
-  dom.orbEl.addEventListener('pointerup', () => {
+  dom.orbEl.addEventListener('pointerup', (e) => {
     if (!orbDrag) return;
+    if (orbDrag.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== orbDrag.pointerId) return;
     const wasMoved = orbDrag.moved;
     const wasIdle = orbDrag.wasIdle;
+    try { dom.orbEl.releasePointerCapture(e.pointerId); } catch (_) {}
     orbDrag = null;
+    lastOrbPointerHandledAt = Date.now();
     dom.orbEl.classList.remove('is-dragging');
 
     if (wasMoved) {
       commitOrbDragPosition();
-    } else if (wasIdle && state.doubleTapWake !== false) {
-      clearIdleHide();
-      scheduleIdleHide();
     } else {
-      clearIdleHide();
-      setPanelOpen(!runtime.isOpen);
+      activateOrbTap(wasIdle);
     }
   });
 
-  dom.orbEl.addEventListener('pointercancel', () => {
-    const wasMoved = Boolean(orbDrag && orbDrag.moved);
+  dom.orbEl.addEventListener('pointercancel', (e) => {
+    if (!orbDrag) return;
+    if (orbDrag.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== orbDrag.pointerId) return;
+    const wasMoved = Boolean(orbDrag.moved);
     orbDrag = null;
     dom.orbEl.classList.remove('is-dragging');
     if (wasMoved) {
+      lastOrbPointerHandledAt = Date.now();
       commitOrbDragPosition();
     } else {
       scheduleIdleHide();
     }
+  });
+
+  dom.orbEl.addEventListener('click', () => {
+    if (orbDrag || Date.now() - lastOrbPointerHandledAt <= 350) return;
+    lastOrbPointerHandledAt = Date.now();
+    activateOrbTap(dom.orbEl.classList.contains('is-idle'));
   });
 
   if (dom.verPillBtn) {
