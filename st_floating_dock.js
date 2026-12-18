@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v3.0.0 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
+ * 玻璃收纳盒 v3.0.1 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
  * 适用环境：SillyTavern 原生扩展（支持 ES Modules 原生加载）
  * 模块结构：
  *  - ./modules/state.js       : 宿主环境、持久化配置、IndexedDB 图标库与共享运行时状态
@@ -81,11 +81,21 @@ import { eventBus } from './src/core/eventBus.js';
 import { wireDockServices, disposeDockServices } from './src/services/dockService.js';
 
 // 若旧实例仍在运行，立即无损清理（支持热重载与重复加载防冲突）
-if (typeof hostWin.__stGlassDockCleanup === 'function') {
+const hadCleanupHook = typeof hostWin.__stGlassDockCleanup === 'function';
+if (hadCleanupHook) {
   try {
     hostWin.__stGlassDockCleanup();
   } catch (_) {}
 }
+try {
+  const orphanRoots = doc?.querySelectorAll ? Array.from(doc.querySelectorAll(`#${ROOT_ID}`)) : [];
+  if (orphanRoots.length > 0) {
+    if (!hadCleanupHook) runtime.legacyDualScriptDetected = true;
+    for (const r of orphanRoots) {
+      try { r.remove(); } catch (_) {}
+    }
+  }
+} catch (_) {}
 // 新版本入口加载后重置共享弱集合，清除旧版本热重载留下的不可枚举标记。
 resetWatchedExtRoots();
 
