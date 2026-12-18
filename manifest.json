@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.0",
-  "homePage": "https://github.com/anian66/Glass-Storage-Box-3.0",
+  "version": "3.0.1",
+  "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "59ddf4646a4abee8be2c8456137dbd21ca9585afd41fcbf1e08a74a6392ed9f7",
   "changelog": [
+    {
+      "version": "3.0.1",
+      "date": "2026-12-19",
+      "items": [
+        "新增：单项编辑与管理中心可直接把悬浮球移出并不再自动收纳，同时自检新旧双开冲突。",
+        "修复：大幅优化手机触屏点按灵敏度、盒内脚本点击失灵、工具栏按键误吞与自动更新地址。"
+      ]
+    },
     {
       "version": "3.0.0",
       "date": "2026-12-14",
@@ -310,5 +318,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-12-14"
+  "updatedAt": "2026-12-19"
 }
