@@ -20,7 +20,7 @@ import { backupService } from '../core/backupService.js';
 import { lifecycle } from '../core/lifecycle.js';
 import { DiagnosticsCenter } from '../diagnostics/diagnosticsCenter.js';
 import { resolveHostContext } from '../adapters/baseAdapter.js';
-import { hostWin, doc, state, dockedItems, diagRuntimeErrors, saveState, getEffectiveMode } from '../../modules/state.js';
+import { hostWin, doc, state, runtime, dockedItems, diagRuntimeErrors, saveState, getEffectiveMode } from '../../modules/state.js';
 import { ManagementCenterUI } from '../ui/managementCenter.js';
 import {
   dockElement,
@@ -96,8 +96,14 @@ export function wireDockServices() {
     extensionService,
     bus: eventBus,
     getTheme: getEffectiveMode,
-    onOpenLegacyDiagnostics: () => switchSubView('diagnostics'),
-    onOpenLegacySettings: () => switchSubView('settings'),
+    onOpenLegacyDiagnostics: () => {
+      setPanelOpen(true);
+      switchSubView('diagnostics');
+    },
+    onOpenLegacySettings: () => {
+      setPanelOpen(true);
+      switchSubView('appearance');
+    },
   });
 
   setErrorSink((scope, message, err, meta) => {
@@ -158,6 +164,7 @@ export function wireDockServices() {
     }
     if (state.legacySigToId[item.sig] !== registered.id) {
       state.legacySigToId[item.sig] = registered.id;
+      if (!runtime.isBatchDocking) saveState(false);
     }
     const folderId = state.itemFolders?.[item.sig];
     if (folderId) {
@@ -178,12 +185,20 @@ export function wireDockServices() {
   const offRelations = eventBus.on('relations:changed', () => {
     persistRelationsToState();
   });
+  const offCatUpdated = eventBus.on('relations:categoryUpdated', () => {
+    persistRelationsToState();
+  });
+  const offCatDeleted = eventBus.on('relations:categoryDeleted', () => {
+    persistRelationsToState();
+  });
 
   wiredDisposer = () => {
     unregisterActions();
     offDocked();
     offUndocked();
     offRelations();
+    offCatUpdated();
+    offCatDeleted();
     setErrorSink(null);
     clearActions();
     resourceService.dispose();
