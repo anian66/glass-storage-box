@@ -13,6 +13,7 @@ import { registry as defaultRegistry } from '../core/registry.js';
 import { resourceService as defaultResourceService } from '../services/resourceService.js';
 import { extensionService as defaultExtensionService } from '../services/extensionService.js';
 import { eventBus as defaultBus } from '../core/eventBus.js';
+import { invokeAction } from '../core/serviceBridge.js';
 
 function esc(val) {
   return String(val ?? '')
@@ -261,6 +262,16 @@ export class ManagementCenterUI {
       }
       case 'register-manual-entry':
         return this._extensionService.registerManualEntry(payload);
+      case 'release-floating': {
+        if (!id) return { ok: false, reason: 'no-item-selected' };
+        const targetItem = this._registry.get(id);
+        const sig = targetItem?.metadata?.legacySig || targetItem?.metadata?.extra?.legacySig;
+        if (!sig) return { ok: false, reason: 'missing-legacy-sig' };
+        invokeAction('dock:undockElement', sig, true);
+        this._registry.markDisappeared(id, 'released');
+        if (this._isOpen) this.render();
+        return { ok: true, sig };
+      }
       case 'remove-index':
         if (!id) return { ok: false, reason: 'no-item-selected' };
         if (this._selectedItemId === id) this._selectedItemId = null;
@@ -447,7 +458,9 @@ export class ManagementCenterUI {
     if (!this._unsubs.length && this._bus) {
       this._unsubs.push(
         this._bus.on('resources:synced', () => { if (this._isOpen) this.render(); }),
-        this._bus.on('extensions:synced', () => { if (this._isOpen) this.render(); })
+        this._bus.on('extensions:synced', () => { if (this._isOpen) this.render(); }),
+        this._bus.on('dock:itemDocked', () => { if (this._isOpen) this.render(); }),
+        this._bus.on('dock:itemUndocked', () => { if (this._isOpen) this.render(); })
       );
     }
     return this.render();
