@@ -39,6 +39,7 @@ import {
   buildBallFingerprint,
   promoteToClickableFloatingOwner,
   scanFloatingElements,
+  restoreRememberedBalls,
   hasEmbeddedPopupOrPanel,
 } from './scanner.js';
 import { isElParked } from '../src/core/domGuards.js';
@@ -167,13 +168,28 @@ export function parkEl(el) {
   watchDockedContainer(el);
   observeExpandedState(el);
   if (!savedInlineClipMap.has(el)) {
+    const rawClip = el.style?.getPropertyValue?.('clip-path') || '';
+    const rawWkClip = el.style?.getPropertyValue?.('-webkit-clip-path') || '';
+    const rawPe = el.style?.getPropertyValue?.('pointer-events') || '';
+    const rawPePrio = el.style?.getPropertyPriority?.('pointer-events') || '';
+    const rawOp = el.style?.getPropertyValue?.('opacity') || '';
+    const rawOpPrio = el.style?.getPropertyPriority?.('opacity') || '';
+    // 防止第三方脚本通过 cloneNode / outerHTML 重建已停泊节点时，把收纳盒自身写入的停泊内联样式误存为插件原始样式
+    const isSelfParkedResidue =
+      el.hasAttribute?.('data-st-dock-parked') ||
+      el.classList?.contains?.('st-dock-parked') ||
+      rawClip.trim() === 'inset(100%)' ||
+      rawWkClip.trim() === 'inset(100%)';
+    const isSelfDispatchOpacity = rawOp.trim() === '0' && rawOpPrio === 'important';
     savedInlineClipMap.set(el, {
-      clip: el.style?.getPropertyValue?.('clip-path') || '',
-      clipPrio: el.style?.getPropertyPriority?.('clip-path') || '',
-      wkClip: el.style?.getPropertyValue?.('-webkit-clip-path') || '',
-      wkClipPrio: el.style?.getPropertyPriority?.('-webkit-clip-path') || '',
-      pe: el.style?.getPropertyValue?.('pointer-events') || '',
-      pePrio: el.style?.getPropertyPriority?.('pointer-events') || '',
+      clip: isSelfParkedResidue && rawClip.trim() === 'inset(100%)' ? '' : rawClip,
+      clipPrio: isSelfParkedResidue && rawClip.trim() === 'inset(100%)' ? '' : (el.style?.getPropertyPriority?.('clip-path') || ''),
+      wkClip: isSelfParkedResidue && rawWkClip.trim() === 'inset(100%)' ? '' : rawWkClip,
+      wkClipPrio: isSelfParkedResidue && rawWkClip.trim() === 'inset(100%)' ? '' : (el.style?.getPropertyPriority?.('-webkit-clip-path') || ''),
+      pe: isSelfParkedResidue && rawPe.trim() === 'none' && rawPePrio === 'important' ? '' : rawPe,
+      pePrio: isSelfParkedResidue && rawPe.trim() === 'none' && rawPePrio === 'important' ? '' : rawPePrio,
+      op: isSelfDispatchOpacity ? '' : rawOp,
+      opPrio: isSelfDispatchOpacity ? '' : rawOpPrio,
     });
   }
   el.removeAttribute('data-st-dock-open');
@@ -211,8 +227,25 @@ export function unparkEl(el) {
     } else {
       el.style.removeProperty('pointer-events');
     }
+    if (prev && prev.op) {
+      el.style.setProperty('opacity', prev.op, prev.opPrio);
+    } else {
+      el.style.removeProperty('opacity');
+    }
   } catch (_) {}
   try { elementStyleObservers.get(el)?.takeRecords?.(); } catch (_) {}
+}
+
+function restoreSavedInlineOpacity(el) {
+  if (!el || el.nodeType !== 1) return;
+  try {
+    const prev = savedInlineClipMap.get(el);
+    if (prev && prev.op) {
+      el.style.setProperty('opacity', prev.op, prev.opPrio);
+    } else {
+      el.style.removeProperty('opacity');
+    }
+  } catch (_) {}
 }
 
 
@@ -1328,7 +1361,28 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
   if (isTouchInput) {
     const touch = createTouchObj(target, cx, cy);
     if (touch && typeof hostWin.TouchEvent === 'function') {
+      let touchMutObs = null;
       try {
+        if (typeof hostWin.MutationObserver === 'function') {
+          touchMutObs = new hostWin.MutationObserver(() => {});
+          if (doc?.body) {
+            touchMutObs.observe(doc.body, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['style', 'class', 'hidden', 'open', 'aria-expanded'],
+            });
+          }
+          const targetRoot = checkEl?.getRootNode?.();
+          if (targetRoot && targetRoot.host && targetRoot !== doc) {
+            touchMutObs.observe(targetRoot, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['style', 'class', 'hidden', 'open', 'aria-expanded'],
+            });
+          }
+        }
         target.dispatchEvent(new hostWin.TouchEvent('touchstart', {
           bubbles: true, cancelable: true, composed: true,
           touches: [touch], targetTouches: [touch], changedTouches: [touch],
@@ -1343,13 +1397,34 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
         if (!notPrevented || endEv.defaultPrevented) {
           touchHandled = true;
         }
+        let hadExternalTouchMutation = false;
+        if (touchMutObs) {
+          const recs = touchMutObs.takeRecords();
+          hadExternalTouchMutation = recs.some((r) => {
+            const mt = r?.target;
+            if (!mt || mt.nodeType !== 1) return false;
+            if (mt.id === 'st-glass-dock-root' || mt.closest?.('#st-glass-dock-root')) return false;
+            if (mt === target || mt === checkEl || (checkEl?.contains && checkEl.contains(mt))) {
+              return Boolean(r.addedNodes && r.addedNodes.length > 0);
+            }
+            return true;
+          });
+        }
         const afterExpanded = checkEl ? isElementExpandedPanel(checkEl) : false;
         const afterAriaExpanded = target?.getAttribute?.('aria-expanded') || checkEl?.getAttribute?.('aria-expanded') || '';
         const afterDialogs = countVisibleDialogs();
-        if (afterExpanded !== beforeExpanded || afterAriaExpanded !== beforeAriaExpanded || afterDialogs !== beforeDialogs) {
+        if (
+          hadExternalTouchMutation ||
+          afterExpanded !== beforeExpanded ||
+          afterAriaExpanded !== beforeAriaExpanded ||
+          afterDialogs !== beforeDialogs
+        ) {
           touchTriggeredChange = true;
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        try { touchMutObs?.disconnect(); } catch (_) {}
+      }
     }
   }
 
@@ -1364,9 +1439,10 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
     } catch (_) {}
   }
 
-  // 防止移动端 touchend 已触发展开/挂载弹窗后，紧接着派发 click 导致「打开瞬间又关闭」（双击反转）
+  // 防止移动端 touchend 已触发展开/挂载弹窗后，紧接着派发 click 导致「打开瞬间又关闭」（双击反转）；
+  // 若脚本仅在 touchend 中调用 preventDefault() 防拖拽穿透、并未实际展开任何面板，则必须继续派发 click。
   let clickPrevented = false;
-  if (!touchTriggeredChange && (!touchHandled || hasFrameworkClickProps(target))) {
+  if (!touchTriggeredChange) {
     try { target.dispatchEvent(new hostWin.MouseEvent('mousedown', { ...baseOpts, buttons: 1 })); dispatched.push('mousedown'); } catch (_) {}
     try { target.dispatchEvent(new hostWin.MouseEvent('mouseup', { ...baseOpts, buttons: 0 })); dispatched.push('mouseup'); } catch (_) {}
     try {
@@ -1483,8 +1559,11 @@ export function triggerOriginalElement(item, pointerType = '') {
   } catch (err) {
     recordDiagError('ERR_TRIGGER_DISPATCH', 'triggerOriginalElement', `触发悬浮窗 ${item.sig} 失败`, err, { sig: item.sig });
   } finally {
+    const isStillMirrorDocked = () =>
+      !runtime.isCleanedUp && el.isConnected && dockedItems.get(item.sig) === item && item.dockMode === 'mirror';
+
     const checkPark = () => {
-      if (runtime.isCleanedUp || !el.isConnected) return;
+      if (!isStillMirrorDocked()) return;
       if (isElementExpandedPanel(el)) {
         item.expandedOpen = true;
         item.collapseMissCount = 0;
@@ -1495,9 +1574,11 @@ export function triggerOriginalElement(item, pointerType = '') {
       }
     };
 
-    const finishParking = () => {
+    const commitParkAfterDispatch = () => {
       item.isDispatchingClick = false;
-      try { el.style.removeProperty('opacity'); } catch (_) {}
+      if (runtime.isCleanedUp || !el.isConnected) return;
+      restoreSavedInlineOpacity(el);
+      if (!isStillMirrorDocked()) return;
       if (isElementExpandedPanel(el)) {
         item.expandedOpen = true;
         item.collapseMissCount = 0;
@@ -1506,9 +1587,17 @@ export function triggerOriginalElement(item, pointerType = '') {
       } else {
         parkEl(el);
       }
-      setManagedTimeout(checkPark, 80);
+      setManagedTimeout(checkPark, 90);
       setManagedTimeout(checkPark, 260);
-      setManagedTimeout(checkPark, 560);
+      setManagedTimeout(checkPark, 580);
+    };
+
+    const finishParking = () => {
+      if (isElementExpandedPanel(el)) {
+        commitParkAfterDispatch();
+        return;
+      }
+      setManagedTimeout(commitParkAfterDispatch, 36);
     };
 
     item.lastTriggerTrace = {
@@ -1786,13 +1875,25 @@ export function dockElement(el, forceManual = false, meta = {}) {
     }
   }, true);
 
+  slotEl.addEventListener('contextmenu', (e) => {
+    if (runtime.isSortMode || isPrimaryTouchDevice()) return;
+    if (e.target.closest?.('.st-dock-slot-badge-btn')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    runtime.editingSig = sig;
+    switchSubView('item-editor');
+  });
+
   slotEl.addEventListener('click', (e) => {
     if (runtime.isSortMode) return;
     if (e.target.closest('.st-dock-slot-badge-btn')) return;
 
     if (!isDockedElementAlive(item.el)) {
-      undockElement(sig, false);
-      return;
+      try { restoreRememberedBalls({ force: true }); } catch (_) {}
+      if (!isDockedElementAlive(item.el)) {
+        undockElement(sig, false);
+        return;
+      }
     }
 
     // 原生直移模式：点击落在真实悬浮球内部时，100% 放行原生 isTrusted 冒泡至 document/body（兼容 $(document).on 事件委托插件）
