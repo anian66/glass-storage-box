@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "70ee779080eb020b973eb84e3b957b60413b43893be7b7cce0eb4e56f2ca6497",
+  "sha256": "c5affcd526a573c7e7edd0f3519a70b49f5b48e817c173aa9ba5dae48937356e",
   "changelog": [
+    {
+      "version": "3.0.4",
+      "date": "2026-12-19",
+      "items": [
+        "新增：悬浮窗本体新增可贴边的「竖状粗线」外型，满足极简贴边收纳需求。",
+        "修复：书签体外型去除外圈气泡与侧边短条，仅保留镂空书签贴边悬挂显示。"
+      ]
+    },
     {
       "version": "3.0.3",
       "date": "2026-12-19",
