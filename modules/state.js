@@ -133,10 +133,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.4';
+export const SCRIPT_VERSION = '3.0.5';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.5',
+    date: '2026-12-19',
+    items: [
+      '新增：书签体展开收纳盒时增加丝滑转向动画，书签尾角平滑转向左侧面板方向。',
+      '修复：竖状粗线外型缩短为原长度的二分之一，贴边比例更精巧协调。',
+    ],
+  },
   {
     version: '3.0.4',
     date: '2026-12-19',
