@@ -358,6 +358,10 @@ export function injectStyles() {
       -webkit-touch-callout: none;
     }
 
+    .st-dock-orb-icon { width: calc(22px * var(--orb-scale, 1)); height: calc(22px * var(--orb-scale, 1)); transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1); }
+    .st-dock-orb:not([data-shape="bookmark"]).is-open .st-dock-orb-icon { transform: rotate(45deg); }
+    .st-dock-orb-custom-img { width: calc(34px * var(--orb-scale, 1)); height: calc(34px * var(--orb-scale, 1)); border-radius: 11px; object-fit: cover; pointer-events: none; }
+
     /* 外型 2：圆形 */
     .st-dock-orb[data-shape="circle"] {
       width: calc(48px * var(--orb-scale, 1));
@@ -371,7 +375,7 @@ export function injectStyles() {
     /* 外型 3：清新水色书签体（去除外圈气泡，仅保留镂空书签挂边） */
     .st-dock-orb[data-shape="bookmark"],
     .st-dock-orb[data-shape="bookmark"][data-custom-color="true"] {
-      width: calc(28px * var(--orb-scale, 1));
+      width: calc(30px * var(--orb-scale, 1));
       height: calc(38px * var(--orb-scale, 1));
       border-radius: 0;
       background: transparent !important;
@@ -411,10 +415,17 @@ export function injectStyles() {
     .st-dock-orb[data-shape="bookmark"] .st-dock-orb-icon {
       width: calc(24px * var(--orb-scale, 1));
       height: calc(30px * var(--orb-scale, 1));
+      transform-origin: 50% 50%;
+      will-change: transform;
+      transition: transform 0.44s cubic-bezier(0.22, 1, 0.36, 1);
       filter: drop-shadow(0 1px 2.5px rgba(14, 52, 68, 0.34)) drop-shadow(0 0 1px rgba(255, 255, 255, 0.82));
     }
-    .st-dock-orb[data-shape="bookmark"].is-open .st-dock-orb-icon {
-      transform: scale(0.92);
+    .st-dock-orb[data-shape="bookmark"].is-open .st-dock-orb-icon,
+    .st-dock-orb[data-shape="bookmark"].side-right.is-open .st-dock-orb-icon {
+      transform: translateX(calc(-3px * var(--orb-scale, 1))) rotate(90deg);
+    }
+    .st-dock-orb[data-shape="bookmark"].side-left.is-open .st-dock-orb-icon {
+      transform: translateX(calc(3px * var(--orb-scale, 1))) rotate(-90deg);
     }
     .st-dock-orb[data-shape="bookmark"] .st-dock-orb-custom-img {
       width: calc(24px * var(--orb-scale, 1));
@@ -439,7 +450,7 @@ export function injectStyles() {
     .st-dock-orb[data-shape="bar"],
     .st-dock-orb[data-shape="bar"][data-custom-color="true"] {
       width: calc(22px * var(--orb-scale, 1));
-      height: calc(64px * var(--orb-scale, 1));
+      height: calc(38px * var(--orb-scale, 1));
       border-radius: 0;
       background: transparent !important;
       border: none !important;
@@ -458,7 +469,7 @@ export function injectStyles() {
     .st-dock-orb-bar {
       display: block;
       width: calc(6.5px * var(--orb-scale, 1));
-      height: calc(54px * var(--orb-scale, 1));
+      height: calc(27px * var(--orb-scale, 1));
       border-radius: 999px;
       background: linear-gradient(180deg, rgba(var(--dock-accent-rgb), 0.74) 0%, rgba(var(--dock-accent-rgb), 0.92) 100%);
       border: 1px solid rgba(255, 255, 255, 0.80);
@@ -501,10 +512,6 @@ export function injectStyles() {
       background: var(--orb-custom-bg) !important;
       color: var(--orb-custom-fg) !important;
     }
-
-    .st-dock-orb-icon { width: calc(22px * var(--orb-scale, 1)); height: calc(22px * var(--orb-scale, 1)); transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1); }
-    .st-dock-orb:not([data-shape="bookmark"]).is-open .st-dock-orb-icon { transform: rotate(45deg); }
-    .st-dock-orb-custom-img { width: calc(34px * var(--orb-scale, 1)); height: calc(34px * var(--orb-scale, 1)); border-radius: 11px; object-fit: cover; pointer-events: none; }
 
     .st-dock-badge {
       position: absolute;
@@ -2804,8 +2811,8 @@ export function renderItemEditor(sig) {
 export function getOrbDimensions() {
   const shape = state.appearance.orbShape || 'squircle';
   const scale = Math.max(0.75, Math.min(1.45, Number(state.appearance.orbScale) || 1));
-  if (shape === 'bar') return { w: Math.round(22 * scale), h: Math.round(64 * scale), margin: 0 };
-  if (shape === 'bookmark') return { w: Math.round(28 * scale), h: Math.round(38 * scale), margin: 0 };
+  if (shape === 'bar') return { w: Math.round(22 * scale), h: Math.round(38 * scale), margin: 0 };
+  if (shape === 'bookmark') return { w: Math.round(30 * scale), h: Math.round(38 * scale), margin: 0 };
   if (shape === 'circle') return { w: Math.round(48 * scale), h: Math.round(48 * scale), margin: 10 };
   return { w: Math.round(46 * scale), h: Math.round(46 * scale), margin: 10 };
 }
