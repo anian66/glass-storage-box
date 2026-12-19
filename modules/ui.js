@@ -229,6 +229,7 @@ export function injectStyles() {
 
     /* 诊断页降低自身层级，给第三方悬浮窗和弹层让位；退出后恢复。 */
     #${ROOT_ID}[data-diag-open="true"] { z-index: 900 !important; }
+    #${ROOT_ID}[data-hub-open="true"] { visibility: hidden !important; pointer-events: none !important; }
 
     #${ROOT_ID}[data-theme="dark"] {
       --dock-tile-bg: rgba(255, 255, 255, 0.09);
