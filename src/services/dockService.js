@@ -20,7 +20,7 @@ import { backupService } from '../core/backupService.js';
 import { lifecycle } from '../core/lifecycle.js';
 import { DiagnosticsCenter } from '../diagnostics/diagnosticsCenter.js';
 import { resolveHostContext } from '../adapters/baseAdapter.js';
-import { hostWin, doc, state, runtime, dockedItems, diagRuntimeErrors, saveState, getEffectiveMode } from '../../modules/state.js';
+import { hostWin, doc, state, runtime, dom, dockedItems, diagRuntimeErrors, saveState, getEffectiveMode } from '../../modules/state.js';
 import { ManagementCenterUI } from '../ui/managementCenter.js';
 import {
   dockElement,
@@ -192,6 +192,15 @@ export function wireDockServices() {
     persistRelationsToState();
   });
 
+  const offHubVis = eventBus.on('hub:visibilityChanged', ({ open } = {}) => {
+    if (open) {
+      setPanelOpen(false);
+      dom.rootEl?.setAttribute?.('data-hub-open', 'true');
+    } else {
+      dom.rootEl?.removeAttribute?.('data-hub-open');
+    }
+  });
+
   wiredDisposer = () => {
     unregisterActions();
     offDocked();
@@ -199,6 +208,8 @@ export function wireDockServices() {
     offRelations();
     offCatUpdated();
     offCatDeleted();
+    offHubVis();
+    dom.rootEl?.removeAttribute?.('data-hub-open');
     setErrorSink(null);
     clearActions();
     resourceService.dispose();
