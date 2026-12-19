@@ -133,10 +133,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.2';
+export const SCRIPT_VERSION = '3.0.3';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.3',
+    date: '2026-12-19',
+    items: [
+      '新增：管理中心设置页直接内嵌完整毛玻璃外观与策略设置，仅在小窗口点调色盘时显示小窗版。',
+      '修复：顶部横向功能栏切换末置位页面时保持当前滚动位置，不再自动弹回最前面。',
+    ],
+  },
   {
     version: '3.0.2',
     date: '2026-12-19',
