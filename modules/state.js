@@ -133,10 +133,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.3';
+export const SCRIPT_VERSION = '3.0.4';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.4',
+    date: '2026-12-19',
+    items: [
+      '新增：悬浮窗本体新增可贴边的「竖状粗线」外型，满足极简贴边收纳需求。',
+      '修复：书签体外型去除外圈气泡与侧边短条，仅保留镂空书签贴边悬挂显示。',
+    ],
+  },
   {
     version: '3.0.3',
     date: '2026-12-19',
@@ -549,7 +557,7 @@ export const defaultAppearance = {
   accentHex: '#8b5e3c',
   radius: 22,
   columns: 3,
-  orbShape: 'squircle', // 'squircle' | 'circle' | 'bookmark' | 'breathe'
+  orbShape: 'squircle', // 'squircle' | 'circle' | 'bookmark' | 'breathe' | 'bar'
   orbColorHex: '',      // 空字符串表示跟随外型默认色；设置后自定义悬浮球本体颜色
   orbScale: 1,          // 0.75 ~ 1.45 悬浮球本体缩放大小
   orbOpacity: 0.86,     // 0.25 ~ 1.0 悬浮球本体透明度
@@ -654,7 +662,7 @@ export function sanitizeAppearance(rawAp) {
     accentHex: validHex(ap.accentHex, defaultAppearance.accentHex),
     radius: numIn(ap.radius, 10, 32, defaultAppearance.radius),
     columns: [3, 4, 5].includes(Number(ap.columns)) ? Number(ap.columns) : defaultAppearance.columns,
-    orbShape: ['squircle', 'circle', 'bookmark', 'breathe'].includes(ap.orbShape) ? ap.orbShape : defaultAppearance.orbShape,
+    orbShape: ['squircle', 'circle', 'bookmark', 'breathe', 'bar'].includes(ap.orbShape) ? ap.orbShape : defaultAppearance.orbShape,
     orbColorHex: typeof ap.orbColorHex === 'string' && /^#[0-9a-f]{3,6}$/i.test(ap.orbColorHex.trim()) ? ap.orbColorHex.trim() : '',
     orbScale: numIn(ap.orbScale, 0.75, 1.45, defaultAppearance.orbScale),
     orbOpacity: numIn(ap.orbOpacity, 0.25, 1, defaultAppearance.orbOpacity),
@@ -1268,6 +1276,7 @@ export const ORB_SHAPES = [
   { id: 'circle', label: '圆形' },
   { id: 'bookmark', label: '清新水色书签体' },
   { id: 'breathe', label: '呼吸灯体' },
+  { id: 'bar', label: '竖状粗线' },
 ];
 
 // ==================== 基础工具 ====================
