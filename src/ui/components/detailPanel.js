@@ -28,12 +28,12 @@ export function renderDetailPanelHtml(item, { categories = [] } = {}) {
 
   const capHtml = caps.map((c) => `<span class="st-hub-badge" data-cap="${esc(c)}">${esc(c)}</span>`).join(' ');
   const tagHtml = tags.length
-    ? tags.map((t) => `<span class="st-hub-badge" data-tag-chip="${esc(t)}">#${esc(t)} <button type="button" data-action="remove-tag" data-tag="${esc(t)}">×</button></span>`).join(' ')
+    ? tags.map((t) => `<span class="st-hub-badge" data-tag-chip="${esc(t)}">#${esc(t)} <button type="button" data-action="remove-tag" data-tag="${esc(t)}" style="border:0;background:transparent;color:inherit;cursor:pointer;padding:0 2px;">×</button></span>`).join(' ')
     : `<span style="color:var(--hub-muted);font-size:12px;">暂无标签</span>`;
 
   const catOptions = categories.map((cat) => {
     const checked = itemCats.includes(cat.id) ? 'checked' : '';
-    return `<label style="display:flex;align-items:center;gap:6px;font-size:12px;"><input type="checkbox" data-action="toggle-category" data-category-id="${esc(cat.id)}" ${checked} /> ${esc(cat.name)}</label>`;
+    return `<label class="st-hub-cat-item"><input type="checkbox" data-action="toggle-category" data-category-id="${esc(cat.id)}" ${checked} /> <span>${esc(cat.name)}</span></label>`;
   }).join('');
 
   const actionButtons = [
@@ -50,15 +50,20 @@ export function renderDetailPanelHtml(item, { categories = [] } = {}) {
 
   return `
     <div class="st-hub-detail-card" data-detail-id="${esc(item.id)}">
-      <div style="font-weight:700;font-size:15px;">${esc(item.metadata?.title || item.id)}</div>
-      <div style="font-size:12px;color:var(--hub-muted);">${esc(item.type)} / ${esc(item.subtype || '-')}</div>
-      <div style="font-size:12px;"><strong>来源：</strong>${esc(item.source?.provider || 'unknown')}${item.source?.pluginId ? ` (${esc(item.source.pluginId)})` : ''}</div>
-      <div style="font-size:12px;"><strong>状态：</strong>${esc(statusText)} · 启用：${esc(enabledText)} · ${esc(compatText)}</div>
-      <div style="font-size:12px;"><strong>适配器：</strong>${esc(item.adapter || '-')}</div>
-      <div style="font-size:12px;"><strong>能力：</strong>${capHtml || '只读'}</div>
-      <div style="font-size:12px;"><strong>标签：</strong><div>${tagHtml}</div></div>
-      ${categories.length ? `<div style="font-size:12px;"><strong>所属分类（支持多选）：</strong><div>${catOptions}</div></div>` : ''}
-      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${actionButtons}</div>
+      <div class="st-hub-detail-head">
+        <div>
+          <div style="font-weight:700;font-size:14.5px;">${esc(item.metadata?.title || item.id)}</div>
+          <div style="font-size:11.5px;color:var(--hub-muted);margin-top:2px;">${esc(item.type)} / ${esc(item.subtype || '-')}</div>
+        </div>
+        <button type="button" class="st-hub-btn st-hub-detail-close" data-hub-clear-select="1">收起</button>
+      </div>
+      <div><strong>来源：</strong>${esc(item.source?.provider || 'unknown')}${item.source?.pluginId ? ` (${esc(item.source.pluginId)})` : ''}</div>
+      <div><strong>状态：</strong>${esc(statusText)} · 启用：${esc(enabledText)} · ${esc(compatText)}</div>
+      <div><strong>适配器：</strong>${esc(item.adapter || '-')}</div>
+      <div><strong>能力：</strong>${capHtml || '只读'}</div>
+      <div><strong>标签：</strong><div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:6px;">${tagHtml}</div></div>
+      ${categories.length ? `<div><strong>所属分类（支持多选）：</strong><div class="st-hub-cat-list">${catOptions}</div></div>` : ''}
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">${actionButtons}</div>
     </div>
   `;
 }
