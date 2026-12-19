@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "59ddf4646a4abee8be2c8456137dbd21ca9585afd41fcbf1e08a74a6392ed9f7",
   "changelog": [
+    {
+      "version": "3.0.2",
+      "date": "2026-12-19",
+      "items": [
+        "新增：管理中心支持移动端详情抽屉一键收起，打开期间自动隐藏底层悬浮球与主面板防透底。",
+        "修复：彻底修复 TT 酒馆及移动端打开管理中心时半屏截断、顶栏被推出屏幕外及选框变形的问题。"
+      ]
+    },
     {
       "version": "3.0.1",
       "date": "2026-12-19",
