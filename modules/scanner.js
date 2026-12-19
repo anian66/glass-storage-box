@@ -52,6 +52,8 @@ export const EXCLUDED_ROLES = new Set([
 
 export const FORBIDDEN_ANCESTOR_SELECTOR = [
   `#${ROOT_ID}`,
+  '#st-glass-dock-hub-overlay',
+  '.st-hub-overlay',
   '#chat',
   '#form_sheld',
   '#send_form',
