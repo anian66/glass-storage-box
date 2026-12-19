@@ -2053,7 +2053,18 @@ export function switchSubView(viewName) {
   }
 }
 
-export function renderAppearancePanel() {
+export function renderAppearancePanel(targetEl = dom.settingsViewEl, options = {}) {
+  const container = targetEl || dom.settingsViewEl;
+  if (!container) return;
+  const inHub = Boolean(options && options.inHub);
+  const onAppearanceChanged = typeof options?.onAppearanceChanged === 'function' ? options.onAppearanceChanged : null;
+  const scrollHost = inHub ? (container.closest?.('.st-hub-content') || container) : container;
+  const prevScrollTop = scrollHost ? scrollHost.scrollTop : 0;
+  const rerenderSelf = () => {
+    renderAppearancePanel(container, options);
+    onAppearanceChanged?.();
+  };
+
   const ap = state.appearance;
   const currentOrbShape = ap.orbShape || 'squircle';
   const currentOrbScale = Number(ap.orbScale) || 1;
@@ -2063,8 +2074,39 @@ export function renderAppearancePanel() {
   const currentFrostBlur = Number(ap.iconFrostBlur) || 0;
   const currentFrostOpacity = Number(ap.iconFrostOpacity) || 0;
   const currentIconSize = Number(ap.iconSize) || 46;
-const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.iconShape : defaultAppearance.iconShape;
-  dom.settingsViewEl.innerHTML = `
+  const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.iconShape : defaultAppearance.iconShape;
+  const hubBehaviorHtml = inHub ? `
+    <div class="st-dock-field">
+      <span class="st-dock-field-label">收纳盒面板与悬浮球交互</span>
+      <div class="st-chip-group" style="gap:10px;">
+        <label class="st-dock-toggle">
+          <input type="checkbox" data-ap-behavior="autoCollapse" ${state.autoCollapse ? 'checked' : ''} />
+          <span>点击后自动收起</span>
+        </label>
+        <label class="st-dock-toggle">
+          <input type="checkbox" data-ap-behavior="doubleTapWake" ${state.doubleTapWake ? 'checked' : ''} />
+          <span>点两次防误触</span>
+        </label>
+        <label class="st-dock-toggle">
+          <input type="checkbox" data-ap-behavior="autoHide" ${state.autoHide ? 'checked' : ''} />
+          <span>贴边半隐防误触</span>
+        </label>
+      </div>
+    </div>
+  ` : '';
+  const footerBtnsHtml = inHub ? `
+    <div class="st-dock-field-row" style="margin-top:4px;">
+      <button type="button" class="st-dock-ghost-btn" data-ap-reset style="width:100%;text-align:center;">重置为默认外观</button>
+    </div>
+  ` : `
+    <div class="st-dock-field-row" style="margin-top:4px;">
+      <button type="button" class="st-dock-ghost-btn" data-ap-reset>重置外观</button>
+      <button type="button" class="st-dock-primary-btn" data-ap-done>完成</button>
+    </div>
+  `;
+
+  container.innerHTML = `
+    ${hubBehaviorHtml}
     <div class="st-dock-field">
       <span class="st-dock-field-label">启动收纳策略（防重复抓取与插件冲突）</span>
       <div class="st-chip-group">
@@ -2231,48 +2273,67 @@ const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.ico
       </div>
     </div>
 
-    <div class="st-dock-field-row" style="margin-top:4px;">
-      <button type="button" class="st-dock-ghost-btn" data-ap-reset>重置外观</button>
-      <button type="button" class="st-dock-primary-btn" data-ap-done>完成</button>
-    </div>
+    ${footerBtnsHtml}
   `;
 
-  dom.settingsViewEl.querySelectorAll('[data-remember-mode]').forEach((btn) => {
+  if (scrollHost && prevScrollTop > 0) {
+    scrollHost.scrollTop = prevScrollTop;
+  }
+
+  container.querySelectorAll('[data-ap-behavior]').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const key = chk.dataset.apBehavior;
+      if (!key) return;
+      state[key] = Boolean(chk.checked);
+      saveState();
+      if (dom.footerEl) {
+        const syncInput = dom.footerEl.querySelector(`input[data-setting="${key}"]`);
+        if (syncInput) syncInput.checked = Boolean(state[key]);
+      }
+      if (key === 'autoHide') {
+        if (state.autoHide) scheduleIdleHide();
+        else clearIdleHide();
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-remember-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.rememberOnlyMode = btn.dataset.rememberMode === 'true';
       saveState();
-      renderAppearancePanel();
+      rerenderSelf();
       if (!state.rememberOnlyMode) {
         scheduleScan(120);
       }
     });
   });
 
-  dom.settingsViewEl.querySelectorAll('[data-orb-shape]').forEach((btn) => {
+  container.querySelectorAll('[data-orb-shape]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.appearance.orbShape = btn.dataset.orbShape;
       saveState();
       applyAppearanceVars();
-      renderAppearancePanel();
+      rerenderSelf();
     });
   });
 
-  dom.settingsViewEl.querySelector('[data-orb-color-reset]')?.addEventListener('click', () => {
+  container.querySelector('[data-orb-color-reset]')?.addEventListener('click', () => {
     state.appearance.orbColorHex = '';
     saveState();
     applyAppearanceVars();
-    renderAppearancePanel();
+    rerenderSelf();
   });
-  dom.settingsViewEl.querySelectorAll('[data-icon-shape]').forEach((btn) => {
+
+  container.querySelectorAll('[data-icon-shape]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.appearance.iconShape = btn.dataset.iconShape;
       saveState();
       applyAppearanceVars();
-      renderAppearancePanel();
-      });
+      rerenderSelf();
     });
-  
-  dom.settingsViewEl.querySelectorAll('[data-icon-frost-preset]').forEach((btn) => {
+  });
+
+  container.querySelectorAll('[data-icon-frost-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const preset = ICON_FROST_PRESETS.find((p) => p.id === btn.dataset.iconFrostPreset);
       if (!preset) return;
@@ -2281,37 +2342,37 @@ const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.ico
       state.appearance.iconFrostOpacity = preset.opacity;
       saveState();
       applyAppearanceVars();
-      renderAppearancePanel();
+      rerenderSelf();
     });
   });
 
-  dom.settingsViewEl.querySelectorAll('[data-preset-tint]').forEach((btn) => {
+  container.querySelectorAll('[data-preset-tint]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.appearance.tintHex = btn.dataset.presetTint;
       state.appearance.mode = btn.dataset.presetMode;
       state.appearance.accentHex = btn.dataset.presetAccent;
       saveState();
       applyAppearanceVars();
-      renderAppearancePanel();
+      rerenderSelf();
     });
   });
 
-  dom.settingsViewEl.querySelectorAll('[data-ap-mode]').forEach((btn) => {
+  container.querySelectorAll('[data-ap-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.appearance.mode = btn.dataset.apMode;
       saveState();
       applyAppearanceVars();
-      renderAppearancePanel();
+      rerenderSelf();
     });
   });
 
-  dom.settingsViewEl.querySelectorAll('[data-ap-cols]').forEach((btn) => {
+  container.querySelectorAll('[data-ap-cols]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.appearance.columns = Number(btn.dataset.apCols);
       saveState();
       applyAppearanceVars();
       if (runtime.isOpen) hostWin.requestAnimationFrame(() => { if (!runtime.isCleanedUp && runtime.isOpen) positionPanel(); });
-      renderAppearancePanel();
+      rerenderSelf();
     });
   });
 
@@ -2324,7 +2385,7 @@ const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.ico
     }, 250);
   };
 
-  dom.settingsViewEl.querySelectorAll('[data-ap]').forEach((input) => {
+  container.querySelectorAll('[data-ap]').forEach((input) => {
     input.addEventListener('input', () => {
       const key = input.dataset.ap;
       state.appearance[key] = input.type === 'range' ? Number(input.value) : input.value;
@@ -2333,8 +2394,9 @@ const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.ico
       }
       debouncedSaveState();
       applyAppearanceVars();
+      onAppearanceChanged?.();
       if (key === 'orbColorHex') {
-        dom.settingsViewEl.querySelector('[data-orb-color-reset]')?.classList.remove('is-active');
+        container.querySelector('[data-orb-color-reset]')?.classList.remove('is-active');
       }
       const valSpan = input.closest('.st-dock-field')?.querySelector('.st-dock-field-row span:last-child');
       if (valSpan && input.type === 'range') {
@@ -2349,7 +2411,7 @@ const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.ico
     });
   });
 
-  const orbUpload = dom.settingsViewEl.querySelector('[data-orb-upload]');
+  const orbUpload = container.querySelector('[data-orb-upload]');
   if (orbUpload) {
     orbUpload.addEventListener('change', async () => {
       const file = orbUpload.files?.[0];
@@ -2364,22 +2426,22 @@ const currentIconShape = ICON_SHAPES.some((s) => s.id === ap.iconShape) ? ap.ico
     });
   }
 
-  dom.settingsViewEl.querySelector('[data-orb-reset]')?.addEventListener('click', () => {
+  container.querySelector('[data-orb-reset]')?.addEventListener('click', () => {
     state.appearance.orbCustomIcon = '';
     deleteIconFromIdb(ORB_ICON_IDB_KEY);
     saveState();
     renderOrbIcon();
   });
 
-  dom.settingsViewEl.querySelector('[data-ap-reset]')?.addEventListener('click', () => {
+  container.querySelector('[data-ap-reset]')?.addEventListener('click', () => {
     state.appearance = { ...defaultAppearance };
     deleteIconFromIdb(ORB_ICON_IDB_KEY);
     saveState();
     applyAppearanceVars();
-    renderAppearancePanel();
+    rerenderSelf();
   });
 
-  dom.settingsViewEl.querySelector('[data-ap-done]')?.addEventListener('click', () => {
+  container.querySelector('[data-ap-done]')?.addEventListener('click', () => {
     switchSubView(null);
   });
 }
