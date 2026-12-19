@@ -133,10 +133,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.1';
+export const SCRIPT_VERSION = '3.0.2';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.2',
+    date: '2026-12-19',
+    items: [
+      '新增：管理中心支持移动端详情抽屉一键收起，打开期间自动隐藏底层悬浮球与主面板防透底。',
+      '修复：彻底修复 TT 酒馆及移动端打开管理中心时半屏截断、顶栏被推出屏幕外及选框变形的问题。',
+    ],
+  },
   {
     version: '3.0.1',
     date: '2026-12-19',
@@ -492,6 +500,7 @@ export const ROOT_ID = 'st-glass-dock-root';
 
 export const EXCLUDED_IDS = new Set([
   ROOT_ID,
+  'st-glass-dock-hub-overlay',
   'top-bar',
   'top-settings-holder',
   'sheld',
