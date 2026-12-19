@@ -2,7 +2,7 @@
 
 > 最后更新：2026-12-19  
 > 当前阶段：**P7 测试、优化与正式发布（已完成，等待用户最终验收）**  
-> 正式版本号：**`3.0.2`**  
+> 正式版本号：**`3.0.3`**  
 > 仓库地址：`https://github.com/anian66/glass-storage-box`
 
 ---
@@ -31,6 +31,6 @@
 - [x] 外部接口异常与失败降级、诊断捕获验证通过
 - [x] 2,000 条大量资源索引/搜索/统计性能基准测试通过
 - [x] 500 轮连续运行监听器与日志有界性稳定性测试通过
-- [x] 版本号（`3.0.2`）、`manifest.json`（含 SHA-256）、`package.json`、`modules/state.js`、`README.md` 与 `CHANGELOG.md` 完全一致
+- [x] 版本号（`3.0.3`）、`manifest.json`（含 SHA-256）、`package.json`、`modules/state.js`、`README.md` 与 `CHANGELOG.md` 完全一致
 - [x] 产出仅包含必要运行与说明文件的正式发布包（`Glass-Storage-Box-3.0.0-release.zip`）与完整仓库归档包
 - [ ] 真实 SillyTavern 浏览器端实机 E2E 联调（需在用户本地 SillyTavern 环境中验证）
