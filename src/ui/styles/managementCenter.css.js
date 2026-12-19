@@ -45,6 +45,13 @@ export const MANAGEMENT_CENTER_CSS = `
   --hub-muted: #5c6370;
   --hub-accent: #8b5e3c;
   --hub-radius: 20px;
+  --dock-text: var(--hub-text);
+  --dock-text-muted: var(--hub-muted);
+  --dock-border: var(--hub-border);
+  --dock-border-soft: var(--hub-border);
+  --dock-tile-bg: var(--hub-card-bg);
+  --dock-tile-hover: var(--hub-panel);
+  --dock-accent: var(--hub-accent);
   width: min(1080px, 100%);
   height: min(760px, 100%);
   max-width: 100%;
@@ -129,6 +136,10 @@ export const MANAGEMENT_CENTER_CSS = `
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none; -ms-overflow-style: none;
+}
+.st-hub-nav-list::-webkit-scrollbar {
+  display: none;
 }
 .st-hub-nav-btn {
   display: flex;
@@ -294,6 +305,49 @@ export const MANAGEMENT_CENTER_CSS = `
   background: var(--hub-accent);
   color: #fff;
   border-color: transparent;
+}
+.st-hub-settings-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 680px;
+}
+.st-hub-settings-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-card-bg);
+}
+.st-hub-appearance-host {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-panel);
+}
+.st-hub-shell input[type="range"].st-dock-range {
+  width: 100% !important;
+  margin: 2px 0 !important;
+  accent-color: var(--hub-accent);
+  cursor: pointer;
+}
+.st-hub-shell input[type="color"] {
+  width: 30px !important;
+  height: 24px !important;
+  min-width: 30px !important;
+  min-height: 24px !important;
+  padding: 0 !important;
+  border: 1px solid var(--hub-border) !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  cursor: pointer;
 }
 @media (max-width: 900px) {
   .st-hub-overlay {
