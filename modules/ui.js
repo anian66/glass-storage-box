@@ -142,10 +142,14 @@ dom.rootEl.style.setProperty('--dock-card-radius', `${cardRadius}px`);
       const hiG = Math.min(255, oc.g + 36);
       const hiB = Math.min(255, oc.b + 36);
       dom.orbEl.dataset.customColor = 'true';
+      dom.orbEl.style.setProperty('--orb-custom-raw', customOrbHex);
+      dom.orbEl.style.setProperty('--orb-custom-rgb', `${oc.r}, ${oc.g}, ${oc.b}`);
       dom.orbEl.style.setProperty('--orb-custom-bg', `linear-gradient(150deg, rgba(${hiR}, ${hiG}, ${hiB}, 0.92), rgba(${oc.r}, ${oc.g}, ${oc.b}, 0.84))`);
       dom.orbEl.style.setProperty('--orb-custom-fg', lum > 0.56 ? '#1f2937' : '#ffffff');
     } else {
       delete dom.orbEl.dataset.customColor;
+      dom.orbEl.style.removeProperty('--orb-custom-raw');
+      dom.orbEl.style.removeProperty('--orb-custom-rgb');
       dom.orbEl.style.removeProperty('--orb-custom-bg');
       dom.orbEl.style.removeProperty('--orb-custom-fg');
     }
@@ -364,32 +368,59 @@ export function injectStyles() {
     .st-dock-orb[data-shape="circle"].is-idle.side-left { transform: translateX(calc(-24px * var(--orb-scale, 1))); border-radius: 50%; }
     .st-dock-orb[data-shape="circle"] .st-dock-orb-custom-img { border-radius: 50%; }
 
-    /* 外型 3：清新水色书签体 */
-    .st-dock-orb[data-shape="bookmark"] {
-      width: calc(34px * var(--orb-scale, 1));
-      height: calc(58px * var(--orb-scale, 1));
-      background: linear-gradient(155deg, rgba(212, 248, 252, 0.88) 0%, rgba(132, 222, 236, 0.76) 55%, rgba(92, 198, 224, 0.82) 100%);
-      border: 1px solid rgba(255, 255, 255, 0.88);
-      box-shadow: 0 8px 22px rgba(42, 152, 178, 0.26), inset 0 1px 2px rgba(255, 255, 255, 0.92);
-      color: #145b6e;
+    /* 外型 3：清新水色书签体（去除外圈气泡，仅保留镂空书签挂边） */
+    .st-dock-orb[data-shape="bookmark"],
+    .st-dock-orb[data-shape="bookmark"][data-custom-color="true"] {
+      width: calc(28px * var(--orb-scale, 1));
+      height: calc(38px * var(--orb-scale, 1));
+      border-radius: 0;
+      background: transparent !important;
+      border: none !important;
+      box-shadow: none !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      color: #36b8d4;
     }
-    .st-dock-orb[data-shape="bookmark"].side-right { border-radius: calc(17px * var(--orb-scale, 1)) 5px 5px calc(17px * var(--orb-scale, 1)); }
-    .st-dock-orb[data-shape="bookmark"].side-left { border-radius: 5px calc(17px * var(--orb-scale, 1)) calc(17px * var(--orb-scale, 1)) 5px; }
+    .st-dock-orb[data-shape="bookmark"][data-custom-color="true"] {
+      color: var(--orb-custom-raw, #36b8d4) !important;
+    }
     .st-dock-orb[data-shape="bookmark"]::before {
-      content: "";
-      position: absolute;
-      width: calc(4px * var(--orb-scale, 1));
-      height: calc(18px * var(--orb-scale, 1));
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.72);
-      pointer-events: none;
+      display: none !important;
+      content: none !important;
     }
-    .st-dock-orb[data-shape="bookmark"].side-right::before { left: 4px; }
-    .st-dock-orb[data-shape="bookmark"].side-left::before { right: 4px; }
-    .st-dock-orb[data-shape="bookmark"].is-idle.side-right { transform: translateX(calc(14px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.74); }
-    .st-dock-orb[data-shape="bookmark"].is-idle.side-left { transform: translateX(calc(-14px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.74); }
-    .st-dock-orb[data-shape="bookmark"] .st-dock-orb-icon { width: calc(17px * var(--orb-scale, 1)); height: calc(17px * var(--orb-scale, 1)); }
-    .st-dock-orb[data-shape="bookmark"] .st-dock-orb-custom-img { width: calc(24px * var(--orb-scale, 1)); height: calc(24px * var(--orb-scale, 1)); border-radius: 8px; }
+    .st-dock-orb[data-shape="bookmark"].side-right {
+      justify-content: flex-end;
+      padding-right: 0;
+      border-radius: 0;
+    }
+    .st-dock-orb[data-shape="bookmark"].side-left {
+      justify-content: flex-start;
+      padding-left: 0;
+      border-radius: 0;
+    }
+    .st-dock-orb[data-shape="bookmark"].is-idle.side-right {
+      transform: translateX(calc(10px * var(--orb-scale, 1)));
+      opacity: calc(var(--orb-opacity, 0.86) * 0.74);
+      border-radius: 0;
+    }
+    .st-dock-orb[data-shape="bookmark"].is-idle.side-left {
+      transform: translateX(calc(-10px * var(--orb-scale, 1)));
+      opacity: calc(var(--orb-opacity, 0.86) * 0.74);
+      border-radius: 0;
+    }
+    .st-dock-orb[data-shape="bookmark"] .st-dock-orb-icon {
+      width: calc(24px * var(--orb-scale, 1));
+      height: calc(30px * var(--orb-scale, 1));
+      filter: drop-shadow(0 1px 2.5px rgba(14, 52, 68, 0.34)) drop-shadow(0 0 1px rgba(255, 255, 255, 0.82));
+    }
+    .st-dock-orb[data-shape="bookmark"].is-open .st-dock-orb-icon {
+      transform: scale(0.92);
+    }
+    .st-dock-orb[data-shape="bookmark"] .st-dock-orb-custom-img {
+      width: calc(24px * var(--orb-scale, 1));
+      height: calc(24px * var(--orb-scale, 1));
+      border-radius: 8px;
+    }
 
     /* 外型 4：呼吸灯体 */
     .st-dock-orb[data-shape="breathe"] {
@@ -404,14 +435,75 @@ export function injectStyles() {
     .st-dock-orb[data-shape="breathe"].is-idle.side-left { transform: translateX(calc(-21px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.78); border-radius: 50%; }
     .st-dock-orb[data-shape="breathe"] .st-dock-orb-custom-img { border-radius: 50%; }
 
-    /* 自定义悬浮窗本体颜色（适用于全部 4 种外型） */
-    .st-dock-orb[data-custom-color="true"] {
+    /* 外型 5：可贴边的竖状粗线 */
+    .st-dock-orb[data-shape="bar"],
+    .st-dock-orb[data-shape="bar"][data-custom-color="true"] {
+      width: calc(22px * var(--orb-scale, 1));
+      height: calc(64px * var(--orb-scale, 1));
+      border-radius: 0;
+      background: transparent !important;
+      border: none !important;
+      box-shadow: none !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+    .st-dock-orb[data-shape="bar"].side-right {
+      justify-content: flex-end;
+      padding-right: 1px;
+    }
+    .st-dock-orb[data-shape="bar"].side-left {
+      justify-content: flex-start;
+      padding-left: 1px;
+    }
+    .st-dock-orb-bar {
+      display: block;
+      width: calc(6.5px * var(--orb-scale, 1));
+      height: calc(54px * var(--orb-scale, 1));
+      border-radius: 999px;
+      background: linear-gradient(180deg, rgba(var(--dock-accent-rgb), 0.74) 0%, rgba(var(--dock-accent-rgb), 0.92) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.80);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22), inset 0 1px 1px rgba(255, 255, 255, 0.72);
+      backdrop-filter: blur(var(--dock-blur)) saturate(165%);
+      -webkit-backdrop-filter: blur(var(--dock-blur)) saturate(165%);
+      pointer-events: none;
+      transition: width 0.22s ease, height 0.22s ease, transform 0.24s ease, box-shadow 0.24s ease;
+    }
+    .st-dock-orb[data-shape="bar"][data-custom-color="true"] .st-dock-orb-bar {
+      background: var(--orb-custom-bg) !important;
+      border-color: rgba(255, 255, 255, 0.84);
+    }
+    .st-dock-orb[data-shape="bar"].is-open .st-dock-orb-bar {
+      width: calc(8px * var(--orb-scale, 1));
+      box-shadow: 0 0 12px rgba(var(--dock-accent-rgb), 0.44), inset 0 1px 1px rgba(255, 255, 255, 0.86);
+    }
+    .st-dock-orb[data-shape="bar"].is-idle.side-right {
+      transform: translateX(calc(3.5px * var(--orb-scale, 1)));
+      opacity: calc(var(--orb-opacity, 0.86) * 0.70);
+      border-radius: 0;
+    }
+    .st-dock-orb[data-shape="bar"].is-idle.side-left {
+      transform: translateX(calc(-3.5px * var(--orb-scale, 1)));
+      opacity: calc(var(--orb-opacity, 0.86) * 0.70);
+      border-radius: 0;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .st-dock-orb.is-idle:hover,
+      .st-dock-orb[data-shape].is-idle.side-right:hover,
+      .st-dock-orb[data-shape].is-idle.side-left:hover {
+        transform: translateX(0);
+        opacity: var(--orb-opacity, 0.86);
+      }
+    }
+
+    /* 自定义悬浮窗本体颜色（气泡型外型：圆角方形 / 圆形 / 呼吸灯体） */
+    .st-dock-orb:not([data-shape="bookmark"]):not([data-shape="bar"])[data-custom-color="true"] {
       background: var(--orb-custom-bg) !important;
       color: var(--orb-custom-fg) !important;
     }
 
     .st-dock-orb-icon { width: calc(22px * var(--orb-scale, 1)); height: calc(22px * var(--orb-scale, 1)); transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1); }
-    .st-dock-orb.is-open .st-dock-orb-icon { transform: rotate(45deg); }
+    .st-dock-orb:not([data-shape="bookmark"]).is-open .st-dock-orb-icon { transform: rotate(45deg); }
     .st-dock-orb-custom-img { width: calc(34px * var(--orb-scale, 1)); height: calc(34px * var(--orb-scale, 1)); border-radius: 11px; object-fit: cover; pointer-events: none; }
 
     .st-dock-badge {
@@ -432,6 +524,19 @@ export function injectStyles() {
       pointer-events: none;
       transition: opacity 0.2s ease, transform 0.2s ease;
     }
+    .st-dock-orb[data-shape="bookmark"] .st-dock-badge,
+    .st-dock-orb[data-shape="bar"] .st-dock-badge {
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      font-size: 10px;
+      line-height: 16px;
+      top: -5px;
+    }
+    .st-dock-orb[data-shape="bookmark"].side-right .st-dock-badge { right: auto; left: -2px; }
+    .st-dock-orb[data-shape="bookmark"].side-left .st-dock-badge { left: auto; right: -2px; }
+    .st-dock-orb[data-shape="bar"].side-right .st-dock-badge { right: 1px; left: auto; top: -7px; }
+    .st-dock-orb[data-shape="bar"].side-left .st-dock-badge { left: 1px; right: auto; top: -7px; }
     .st-dock-orb.is-idle .st-dock-badge { opacity: 0; transform: scale(0.6); }
 
     .st-dock-panel {
@@ -1357,11 +1462,13 @@ export function renderOrbIcon() {
   const customImg = resolveStoredIconUrl(state.appearance.orbCustomIcon);
   const shape = state.appearance.orbShape || 'squircle';
   let iconHtml = '';
-  if (customImg) {
+  if (shape === 'bar') {
+    iconHtml = '<span class="st-dock-orb-bar" aria-hidden="true"></span>';
+  } else if (customImg) {
     iconHtml = `<img class="st-dock-orb-custom-img" src="${escapeAttr(customImg)}" alt="" />`;
   } else if (shape === 'bookmark') {
-    iconHtml = `<svg class="st-dock-orb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4.5L5 20V5a1 1 0 0 1 1-1z"></path>
+    iconHtml = `<svg class="st-dock-orb-icon" viewBox="3.5 2 17 20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6 3.5h12a1.2 1.2 0 0 1 1.2 1.2v15.8L12 15.8l-7.2 4.7V4.7A1.2 1.2 0 0 1 6 3.5z"></path>
     </svg>`;
   } else {
     iconHtml = `<svg class="st-dock-orb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2697,7 +2804,8 @@ export function renderItemEditor(sig) {
 export function getOrbDimensions() {
   const shape = state.appearance.orbShape || 'squircle';
   const scale = Math.max(0.75, Math.min(1.45, Number(state.appearance.orbScale) || 1));
-  if (shape === 'bookmark') return { w: Math.round(34 * scale), h: Math.round(58 * scale), margin: 0 };
+  if (shape === 'bar') return { w: Math.round(22 * scale), h: Math.round(64 * scale), margin: 0 };
+  if (shape === 'bookmark') return { w: Math.round(28 * scale), h: Math.round(38 * scale), margin: 0 };
   if (shape === 'circle') return { w: Math.round(48 * scale), h: Math.round(48 * scale), margin: 10 };
   return { w: Math.round(46 * scale), h: Math.round(46 * scale), margin: 10 };
 }
