@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.4",
+  "version": "3.0.5",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "c5affcd526a573c7e7edd0f3519a70b49f5b48e817c173aa9ba5dae48937356e",
+  "sha256": "f22028b53e92f4800647185f9bfa62c67814e29d067184c225a8b133a3708fc0",
   "changelog": [
+    {
+      "version": "3.0.5",
+      "date": "2026-12-19",
+      "items": [
+        "新增：书签体展开收纳盒时增加丝滑转向动画，书签尾角平滑转向左侧面板方向。",
+        "修复：竖状粗线外型缩短为原长度的二分之一，贴边比例更精巧协调。"
+      ]
+    },
     {
       "version": "3.0.4",
       "date": "2026-12-19",
