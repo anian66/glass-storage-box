@@ -35,6 +35,7 @@ import {
   updateCounts,
   updateReleasedBar,
   setPanelOpen,
+  renderAppearancePanel,
   renderItemEditor,
   switchSubView,
   applyFolderFilter,
@@ -96,6 +97,10 @@ export function wireDockServices() {
     extensionService,
     bus: eventBus,
     getTheme: getEffectiveMode,
+    getAccentColor: () => state.appearance?.accentHex || '',
+    mountAppearanceSettings: (hostEl, { refreshTheme } = {}) => {
+      renderAppearancePanel(hostEl, { inHub: true, onAppearanceChanged: refreshTheme });
+    },
     onOpenLegacyDiagnostics: () => {
       setPanelOpen(true);
       switchSubView('diagnostics');
