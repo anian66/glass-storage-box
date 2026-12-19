@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
   "sha256": "0fb7fafa5ed52b0f482be6f8231c80612dcba0b45cd8e90db192edc59c183fcf",
   "changelog": [
+    {
+      "version": "3.0.3",
+      "date": "2026-12-19",
+      "items": [
+        "新增：管理中心设置页直接内嵌完整毛玻璃外观与策略设置，仅在小窗口点调色盘时显示小窗版。",
+        "修复：顶部横向功能栏切换末置位页面时保持当前滚动位置，不再自动弹回最前面。"
+      ]
+    },
     {
       "version": "3.0.2",
       "date": "2026-12-19",
