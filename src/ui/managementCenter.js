@@ -32,6 +32,8 @@ export class ManagementCenterUI {
     extensionService = defaultExtensionService,
     bus = defaultBus,
     getTheme = () => 'light',
+    getAccentColor = () => '',
+    mountAppearanceSettings = null,
     onOpenLegacyDiagnostics = null,
     onOpenLegacySettings = null,
   } = {}) {
@@ -41,6 +43,8 @@ export class ManagementCenterUI {
     this._extensionService = extensionService;
     this._bus = bus;
     this._getTheme = getTheme;
+    this._getAccentColor = getAccentColor;
+    this._mountAppearanceSettings = mountAppearanceSettings;
     this._onOpenLegacyDiagnostics = onOpenLegacyDiagnostics;
     this._onOpenLegacySettings = onOpenLegacySettings;
 
@@ -59,6 +63,10 @@ export class ManagementCenterUI {
     this._styleEl = null;
     this._unsubs = [];
     this._viewportCleanups = [];
+    this._navScrollLeft = 0;
+    this._navScrollTop = 0;
+    this._lastRenderedPage = '';
+    this._keepActiveNavVisible = false;
   }
 
   get isOpen() {
@@ -76,6 +84,7 @@ export class ManagementCenterUI {
   setPage(pageId) {
     if (!HUB_PAGE_IDS.includes(pageId)) return false;
     this._activePage = pageId;
+    this._keepActiveNavVisible = true;
     if (this._isOpen) this.render();
     return true;
   }
@@ -334,20 +343,22 @@ export class ManagementCenterUI {
       `;
     } else if (this._activePage === 'settings') {
       mainBody = `
-        <div style="display:flex;flex-direction:column;gap:10px;">
-          <div style="font-size:13px;">当前毛玻璃主题：<strong>${esc(theme)}</strong></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+               <div class="st-hub-settings-wrap">
+          <div class="st-hub-settings-bar">
+            <div style="font-size:13px;">当前毛玻璃主题：<strong data-hub-theme-label="1">${esc(theme)}</strong></div>
             <button type="button" class="st-hub-btn st-hub-btn-primary" data-hub-action="sync-all">立即同步全部资源与扩展</button>
-            <button type="button" class="st-hub-btn" data-hub-action="open-legacy-settings">打开毛玻璃外观设置</button>
           </div>
+          <div class="st-hub-appearance-host" data-hub-appearance-host="1"></div>
         </div>
       `;
     } else {
       mainBody = this._renderCardGrid(items);
     }
-
+    const rawAccent = String(this._getAccentColor?.() || '').trim();
+    const accentStyle = /^#[0-9a-f]{3,6}$/i.test(rawAccent) ? ` style="--hub-accent:${esc(rawAccent)};"` : '';
+    const showSelectionDrawer = Boolean(selectedItem) && this._activePage !== 'settings' && this._activePage !== 'diagnostics';
     return `
-      <div class="st-hub-shell" data-theme="${esc(theme)}" data-active-page="${esc(this._activePage)}" data-has-selection="${selectedItem ? '1' : '0'}">
+      <div class="st-hub-shell" data-theme="${esc(theme)}" data-active-page="${esc(this._activePage)}" data-has-selection="${showSelectionDrawer ? '1' : '0'}"${accentStyle}>
         <aside class="st-hub-sidebar">
           <div class="st-hub-brand">
             <span>玻璃收纳盒 3.0</span>
@@ -440,6 +451,21 @@ export class ManagementCenterUI {
           });
         }
       });
+      this._overlayEl.addEventListener('scroll', (ev) => {
+        const t = ev.target;
+        if (t?.classList?.contains?.('st-hub-nav-list')) {
+          this._navScrollLeft = t.scrollLeft;
+          this._navScrollTop = t.scrollTop;
+        }
+      }, true);
+      this._overlayEl.addEventListener('wheel', (ev) => {
+        const navList = ev.target?.closest?.('.st-hub-nav-list');
+        if (navList && navList.scrollWidth > navList.clientWidth && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+          navList.scrollLeft += ev.deltaY;
+          this._navScrollLeft = navList.scrollLeft;
+          ev.preventDefault();
+        }
+      }, { passive: false });
       this._overlayEl.addEventListener('input', (ev) => {
         if (ev.target?.matches?.('[data-hub-search]')) {
           this.setSearchQuery(ev.target.value);
@@ -513,11 +539,92 @@ export class ManagementCenterUI {
     }
   }
 
+    _syncShellThemeVars() {
+    if (!this._overlayEl) return;
+    const shell = this._overlayEl.querySelector?.('.st-hub-shell');
+    if (!shell) return;
+    const theme = this._getTheme?.() === 'dark' ? 'dark' : 'light';
+    shell.setAttribute('data-theme', theme);
+    const rawAccent = String(this._getAccentColor?.() || '').trim();
+    if (/^#[0-9a-f]{3,6}$/i.test(rawAccent)) {
+      shell.style?.setProperty?.('--hub-accent', rawAccent);
+    } else {
+      shell.style?.removeProperty?.('--hub-accent');
+    }
+    const labelEl = this._overlayEl.querySelector?.('[data-hub-theme-label]');
+    if (labelEl) labelEl.textContent = theme;
+  }
+
   render() {
+    const prevNav = this._overlayEl?.querySelector?.('.st-hub-nav-list');
+    if (prevNav) {
+      this._navScrollLeft = prevNav.scrollLeft;
+      this._navScrollTop = prevNav.scrollTop;
+    }
+    const samePage = this._lastRenderedPage === this._activePage;
+    const prevContent = samePage ? this._overlayEl?.querySelector?.('.st-hub-content') : null;
+    const prevContentScrollTop = prevContent ? prevContent.scrollTop : 0;
+
+    const prevSearch = this._overlayEl?.querySelector?.('[data-hub-search]');
+    const searchWasFocused = Boolean(prevSearch && this._doc?.activeElement === prevSearch);
+    const selStart = searchWasFocused ? prevSearch.selectionStart : null;
+    const selEnd = searchWasFocused ? prevSearch.selectionEnd : null;
+
     const html = this.buildHtml();
+    this._lastRenderedPage = this._activePage;
+
     if (this._overlayEl) {
       this._overlayEl.innerHTML = html;
       this._overlayEl.hidden = !this._isOpen;
+
+      const nextNav = this._overlayEl.querySelector?.('.st-hub-nav-list');
+      if (nextNav) {
+        nextNav.scrollLeft = this._navScrollLeft;
+        nextNav.scrollTop = this._navScrollTop;
+        if (this._keepActiveNavVisible) {
+          this._keepActiveNavVisible = false;
+          const activeBtn = nextNav.querySelector?.('.st-hub-nav-btn.is-active');
+          if (activeBtn && nextNav.clientWidth > 0) {
+            const btnLeft = activeBtn.offsetLeft;
+            const btnRight = btnLeft + activeBtn.offsetWidth;
+            const viewLeft = nextNav.scrollLeft;
+            const viewRight = viewLeft + nextNav.clientWidth;
+            if (btnLeft < viewLeft) {
+              nextNav.scrollLeft = Math.max(0, btnLeft - 8);
+            } else if (btnRight > viewRight) {
+              nextNav.scrollLeft = btnRight - nextNav.clientWidth + 8;
+            }
+            this._navScrollLeft = nextNav.scrollLeft;
+          }
+        }
+      }
+
+      if (this._activePage === 'settings' && typeof this._mountAppearanceSettings === 'function') {
+        const apHost = this._overlayEl.querySelector?.('[data-hub-appearance-host]');
+        if (apHost) {
+          this._mountAppearanceSettings(apHost, {
+            refreshTheme: () => this._syncShellThemeVars(),
+          });
+        }
+      }
+
+      if (samePage && prevContentScrollTop > 0) {
+        const nextContent = this._overlayEl.querySelector?.('.st-hub-content');
+        if (nextContent) nextContent.scrollTop = prevContentScrollTop;
+      }
+
+      if (searchWasFocused) {
+        const nextSearch = this._overlayEl.querySelector?.('[data-hub-search]');
+        if (nextSearch) {
+          try {
+            nextSearch.focus();
+            if (selStart !== null && selEnd !== null && typeof nextSearch.setSelectionRange === 'function') {
+              nextSearch.setSelectionRange(selStart, selEnd);
+            }
+          } catch (_) {}
+        }
+      }
+
       if (this._isOpen) this._syncViewportGeometry();
     }
     return html;
