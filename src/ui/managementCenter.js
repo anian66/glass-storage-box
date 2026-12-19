@@ -58,6 +58,7 @@ export class ManagementCenterUI {
     this._overlayEl = null;
     this._styleEl = null;
     this._unsubs = [];
+    this._viewportCleanups = [];
   }
 
   get isOpen() {
@@ -346,13 +347,13 @@ export class ManagementCenterUI {
     }
 
     return `
-      <div class="st-hub-shell" data-theme="${esc(theme)}" data-active-page="${esc(this._activePage)}">
+      <div class="st-hub-shell" data-theme="${esc(theme)}" data-active-page="${esc(this._activePage)}" data-has-selection="${selectedItem ? '1' : '0'}">
         <aside class="st-hub-sidebar">
           <div class="st-hub-brand">
             <span>玻璃收纳盒 3.0</span>
             <button type="button" class="st-hub-btn" data-hub-close="1">关闭</button>
           </div>
-          ${navHtml}
+          <div class="st-hub-nav-list">${navHtml}</div>
         </aside>
         <section class="st-hub-main">
           <div class="st-hub-topbar">
@@ -406,12 +407,18 @@ export class ManagementCenterUI {
     }
     if (!this._overlayEl || !this._overlayEl.isConnected) {
       this._overlayEl = this._doc.createElement('div');
+      this._overlayEl.id = 'st-glass-dock-hub-overlay';
+      this._overlayEl.setAttribute?.('data-st-dock-ignore', 'true');
       this._overlayEl.className = 'st-hub-overlay';
       this._overlayEl.hidden = true;
       this._overlayEl.addEventListener('click', (ev) => {
         const target = ev.target;
         if (target === this._overlayEl || target?.closest?.('[data-hub-close]')) {
           this.close();
+          return;
+        }
+        if (target?.closest?.('[data-hub-clear-select]')) {
+          this.selectItem(null);
           return;
         }
         const nav = target?.closest?.('[data-hub-page]');
@@ -442,11 +449,76 @@ export class ManagementCenterUI {
     }
   }
 
+  _syncViewportGeometry() {
+    if (!this._isOpen || !this._overlayEl || !this._doc) return;
+    try {
+      const win = this._doc.defaultView;
+      if (!win) return;
+      const vv = win.visualViewport;
+      const vw = Math.round((vv && vv.width) ? vv.width : (win.innerWidth || this._doc.documentElement?.clientWidth || 0));
+      const vh = Math.round((vv && vv.height) ? vv.height : (win.innerHeight || this._doc.documentElement?.clientHeight || 0));
+      const offsetTop = Math.round((vv && vv.offsetTop) ? vv.offsetTop : 0);
+      const offsetLeft = Math.round((vv && vv.offsetLeft) ? vv.offsetLeft : 0);
+      if (vw <= 0 || vh <= 0) return;
+
+      const st = this._overlayEl.style;
+      if (!st || typeof st.setProperty !== 'function') return;
+      st.setProperty('--hub-vv-top', `${offsetTop}px`);
+      st.setProperty('--hub-vv-left', `${offsetLeft}px`);
+      st.setProperty('--hub-vv-width', `${vw}px`);
+      st.setProperty('--hub-vv-height', `${vh}px`);
+
+      const rect = this._overlayEl.getBoundingClientRect?.();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const dy = offsetTop - rect.top;
+        const dx = offsetLeft - rect.left;
+        if (Math.abs(dy) > 0.5) st.setProperty('--hub-vv-top', `${Math.round(offsetTop + dy)}px`);
+        if (Math.abs(dx) > 0.5) st.setProperty('--hub-vv-left', `${Math.round(offsetLeft + dx)}px`);
+      }
+    } catch (_) {}
+  }
+
+  _bindViewportListeners() {
+    if (this._viewportCleanups.length || !this._doc) return;
+    const win = this._doc.defaultView;
+    if (!win || typeof win.addEventListener !== 'function') return;
+    const onViewportChange = () => this._syncViewportGeometry();
+    const onKeyDown = (ev) => {
+      if (ev?.key === 'Escape' && this._isOpen) {
+        ev.stopPropagation?.();
+        this.close();
+      }
+    };
+    win.addEventListener('resize', onViewportChange);
+    win.addEventListener('orientationchange', onViewportChange);
+    this._doc.addEventListener?.('keydown', onKeyDown);
+    this._viewportCleanups.push(
+      () => win.removeEventListener('resize', onViewportChange),
+      () => win.removeEventListener('orientationchange', onViewportChange),
+      () => this._doc.removeEventListener?.('keydown', onKeyDown)
+    );
+    if (win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
+      win.visualViewport.addEventListener('resize', onViewportChange);
+      win.visualViewport.addEventListener('scroll', onViewportChange);
+      this._viewportCleanups.push(
+        () => win.visualViewport.removeEventListener('resize', onViewportChange),
+        () => win.visualViewport.removeEventListener('scroll', onViewportChange)
+      );
+    }
+  }
+
+  _unbindViewportListeners() {
+    for (const off of this._viewportCleanups.splice(0)) {
+      try { off(); } catch (_) {}
+    }
+  }
+
   render() {
     const html = this.buildHtml();
     if (this._overlayEl) {
       this._overlayEl.innerHTML = html;
       this._overlayEl.hidden = !this._isOpen;
+      if (this._isOpen) this._syncViewportGeometry();
     }
     return html;
   }
@@ -455,6 +527,7 @@ export class ManagementCenterUI {
     if (pageId && HUB_PAGE_IDS.includes(pageId)) this._activePage = pageId;
     this._isOpen = true;
     this._ensureMounted();
+    this._bindViewportListeners();
     if (!this._unsubs.length && this._bus) {
       this._unsubs.push(
         this._bus.on('resources:synced', () => { if (this._isOpen) this.render(); }),
@@ -463,13 +536,17 @@ export class ManagementCenterUI {
         this._bus.on('dock:itemUndocked', () => { if (this._isOpen) this.render(); })
       );
     }
+    this._bus?.emit?.('hub:visibilityChanged', { open: true });
     return this.render();
   }
 
   /** 关闭管理界面：仅隐藏 UI，不停止任何后台同步、适配器或资源恢复逻辑 */
   close() {
+    const wasOpen = this._isOpen;
     this._isOpen = false;
+    this._unbindViewportListeners();
     if (this._overlayEl) this._overlayEl.hidden = true;
+    if (wasOpen) this._bus?.emit?.('hub:visibilityChanged', { open: false });
   }
 
   toggle(pageId = null) {
