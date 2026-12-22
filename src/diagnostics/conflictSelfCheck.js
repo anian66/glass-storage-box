@@ -13,7 +13,7 @@ const DOCK_SELF_ORIGIN_RE = /(st_floating_dock|glass-storage-box|st-glass-dock|s
 const ST_EXT_PATH_RE = /\/scripts\/extensions\/(third-party\/[^/?#:\s)'"]+|[^/?#:\s)'"]+)/i;
 const TAVERN_HELPER_ORIGIN_RE = /(tavern[_-]?helper|js-slash-runner|slash[_-]?runner)/i;
 const USERSCRIPT_ORIGIN_RE = /(?:userscript\.html\?name=|chrome-extension:\/\/[^/]+\/userscript|moz-extension:\/\/[^/]+\/userscript)([^&:#\s)'"]*)/i;
-const ST_CORE_SCRIPT_RE = /\/(?:script\.js|scripts\/(?:openai|world-info|power-user|chats|characters|instruct-mode|sysprompt|tags|templates| RossAscends-mods|slash-commands|extensions)\.js)\b/i;
+const ST_CORE_SCRIPT_RE = /\/(?:script\.js|scripts\/(?!extensions\/)[a-z0-9_.-]+\.js)\b/i;
 
 const GENERIC_TOKENS = new Set([
   'st', 'fab', 'btn', 'button', 'main', 'open', 'close', 'float', 'floating',
@@ -338,7 +338,17 @@ export function attributeErrorToOwner({ filename = '', stack = '', message = '' 
     };
   }
 
-  // 4. 匹配已安装扩展的短标识（针对 eval / 匿名异步堆栈中包含扩展全局变量或选择器名的情形）
+  // 4. 匹配 SillyTavern 核心脚本（如 /script.js、/scripts/i18n.js 等非 /scripts/extensions/ 路径，优先于短名模糊匹配以防 translateElement 被误判给 translate 扩展）
+  if (ST_CORE_SCRIPT_RE.test(combined) && !ST_EXT_PATH_RE.test(combined)) {
+    return {
+      kind: 'sillytavern-core',
+      id: 'sillytavern',
+      label: 'SillyTavern 酒馆本体前端',
+      isSelf: false,
+    };
+  }
+
+  // 5. 匹配已安装扩展的短标识（针对 eval / 匿名异步堆栈中包含扩展全局变量或选择器名的情形）
   for (const ext of exts) {
     const pid = String(ext.source?.pluginId || '').trim();
     const shortName = pid.includes('/') ? pid.split('/').pop() : pid;
@@ -352,16 +362,6 @@ export function attributeErrorToOwner({ filename = '', stack = '', message = '' 
         isSelf: false,
       };
     }
-  }
-
-  // 5. 匹配 SillyTavern 核心脚本
-  if (ST_CORE_SCRIPT_RE.test(combined)) {
-    return {
-      kind: 'sillytavern-core',
-      id: 'sillytavern',
-      label: 'SillyTavern 酒馆本体前端',
-      isSelf: false,
-    };
   }
 
   return {
@@ -528,9 +528,14 @@ export function attributeDomNodeOwner(el, inventory = null, helpers = {}) {
     };
   }
 
-  // 5. SillyTavern 原生界面节点判定
+  // 5. SillyTavern 原生界面与底层背景容器节点判定（含 #bg1 / #bg2 / #bg_custom 等酒馆原生背景层）
+  const NATIVE_ROOT_IDS = new Set([
+    'bg1', 'bg2', 'bg_custom', 'bg_menu', 'bg_tabs', 'bg-tabs',
+    'preloader', 'movingDivs', 'shadow_popup', 'toast-container', 'sheld', 'chat',
+  ]);
   const isNativeContainer = Boolean(
-    el.closest?.('#top-settings-holder, #top-bar, #form_sheld, #send_form, #left-nav-panel, #right-nav-panel, #dialogue_popup, .popup, #options, #extensionsMenu, #WorldInfo, #chat')
+    (el.id && NATIVE_ROOT_IDS.has(el.id)) ||
+    el.closest?.('#bg1, #bg2, #bg_custom, #bg_menu, #preloader, #top-settings-holder, #top-bar, #form_sheld, #send_form, #left-nav-panel, #right-nav-panel, #dialogue_popup, #shadow_popup, .popup, #options, #extensionsMenu, #WorldInfo, #chat')
   );
   if (isNativeContainer) {
     return {
@@ -1057,6 +1062,8 @@ export function auditEnvironmentConflicts({
         const cs = getCs(node);
         if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.pointerEvents === 'none') continue;
         if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
+        const zNum = Number.parseInt(String(cs.zIndex ?? ''), 10);
+        if (Number.isFinite(zNum) && zNum < 0) continue;
         const r = node.getBoundingClientRect?.();
         if (!r || r.width * r.height < viewportArea * 0.3) continue;
 

@@ -179,7 +179,7 @@ export const NON_DOCK_PANEL_HOST_IDS = new Set([
   'wb-all-worldbooks-panel',
   'wb-frequent-entries-panel',
 ]);
-const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove)|stm-float-(capsule|popover|quick-jump|pick-banner)|delete_oai_preset|delete_preset|openai_preset|settings_preset|dialogue_popup|persona-management-button|extensions-settings-button|user-settings-button|sys-settings-button|ai-config-button|WI-SP-button|backgrounds-button|rightNavHolder|leftNavHolder|options_button|extensionsMenuButton|send_but)|\.(wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)|stm-float-(capsule|popover|quick-jump|pick-banner)|st-chatu8-click-trigger-(overlay|bubble|button)|st-chatu8-popup-overlay|preset_delete|fa-trash-can|fa-trash)\b|data-preset-manager/i;
+const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove)|stm-[a-z0-9_-]+|delete_oai_preset|delete_preset|openai_preset|settings_preset|dialogue_popup|persona-management-button|extensions-settings-button|user-settings-button|sys-settings-button|ai-config-button|WI-SP-button|backgrounds-button|rightNavHolder|leftNavHolder|options_button|extensionsMenuButton|send_but)|\.(wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)|stm-[a-z0-9_-]+|st-chatu8-click-trigger-(overlay|bubble|button)|st-chatu8-popup-overlay|preset_delete|fa-trash-can|fa-trash)\b|data-preset-manager/i;
 
 export function isInsideNonDockPanelHost(el) {
   if (!el || el.nodeType !== 1) return false;
@@ -478,9 +478,25 @@ export function isSavedBallCoveredByDocked(sig, fp) {
   if (fpId) {
     try { fpEl = doc.getElementById(fpId); } catch (_) { fpEl = null; }
   }
-  // 若该悬浮球当前正由 SillyTavern 伴侣 (st-mate) 收纳仓托管隐藏，主动礼让且不误报缺失
-  if (fpEl && fpEl.isConnected && fpEl.dataset?.stmClutterHidden === '1') {
+  // 若该悬浮球（或其外层容器 / Shadow Host）当前正由 SillyTavern 伴侣 (st-mate) 收纳仓托管隐藏，主动礼让且不误报缺失
+  if (fpEl && fpEl.isConnected && (fpEl.dataset?.stmClutterHidden === '1' || fpEl.closest?.('[data-stm-clutter-hidden="1"]'))) {
     return true;
+  }
+  if (fp.hostId) {
+    try {
+      const hostEl = doc.getElementById(fp.hostId);
+      if (hostEl && hostEl.isConnected && (hostEl.dataset?.stmClutterHidden === '1' || hostEl.closest?.('[data-stm-clutter-hidden="1"]'))) {
+        return true;
+      }
+    } catch (_) {}
+  } else if (fpId && !fpEl) {
+    try {
+      for (const child of Array.from(doc.body?.children || [])) {
+        if (child && child.shadowRoot && child.dataset?.stmClutterHidden === '1' && child.shadowRoot.getElementById?.(fpId)) {
+          return true;
+        }
+      }
+    } catch (_) {}
   }
   if (dockedItems.size === 0) return false;
   for (const item of dockedItems.values()) {

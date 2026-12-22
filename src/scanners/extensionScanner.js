@@ -143,6 +143,25 @@ export function attributeDomToExtension(el, installedExtensions = []) {
         };
       }
     }
+    // 首字母缩写前缀匹配（如 Outfit-Manager -> om-fab-main、st-context-lens -> scl-*）
+    for (const ext of installedExtensions) {
+      const pid = String(ext.source?.pluginId || '').trim().toLowerCase();
+      const shortName = pid.includes('/') ? pid.split('/').pop() : pid;
+      if (!shortName) continue;
+      const parts = shortName.split(/[-_]+/).filter(Boolean);
+      if (parts.length < 2) continue;
+      const initials = parts.map((p) => p[0]).join('');
+      if (initials.length < 2 || initials.length > 5) continue;
+      const acronymRe = new RegExp(`(?:^|\s)${initials}[-_](?:fab|ball|orb|float|floating|dock|btn|button|main|root|panel|widget|menu|toggle)(?:$|[^a-z0-9])`, 'i');
+      if (acronymRe.test(haystack)) {
+        return {
+          pluginId: ext.source.pluginId,
+          extensionId: ext.id,
+          confidence: 'medium',
+          reason: 'acronym-prefix-match',
+        };
+      }
+    }
   }
 
   return { pluginId: null, extensionId: null, confidence: 'unknown', reason: 'unattributable-origin' };

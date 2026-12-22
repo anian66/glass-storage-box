@@ -139,10 +139,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.10';
+export const SCRIPT_VERSION = '3.0.11';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.11',
+    date: '2026-12-22',
+    items: [
+      '修复：点击聊天正文空白处关闭收纳盒面板时自动吸收该次收起点击，防止误触发伴侣 (st-mate) 纯享阅读导致顶底栏与悬浮球突然隐身；同时自动清洗历史残留的 stm-* 内部轨迹签名。',
+      '修复：冲突自检排除酒馆原生 #bg1 等负层级背景层的透明遮罩误报，修正酒馆本体 scripts/i18n.js 报错误归因给 translate 扩展的问题，并增强缩写前缀扩展归属识别。',
+    ],
+  },
   {
     version: '3.0.10',
     date: '2026-12-22',
@@ -1070,13 +1078,13 @@ export function updatePreHideStyles({ onlyDocked = false } = {}) {
         // 仅提取明确带 #id 且非 Shadow Host 的顶层安全 ID（如 button#living-japan-open / div#st-chatu8-fab）
         if (sig.startsWith('host#')) continue;
         const m = sig.match(/#([A-Za-z_][A-Za-z0-9_-]{2,60})$/);
-        if (m && m[1] && !EXCLUDED_IDS.has(m[1])) {
+        if (m && m[1] && !EXCLUDED_IDS.has(m[1]) && !/^stm-/i.test(m[1])) {
           knownIds.add(m[1]);
         }
       }
       for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
         if (state.ignored.includes(sig) || !fp || fp.hostId) continue;
-        if (fp.elementId && /^[A-Za-z_][A-Za-z0-9_-]{2,60}$/.test(fp.elementId) && !EXCLUDED_IDS.has(fp.elementId)) {
+        if (fp.elementId && /^[A-Za-z_][A-Za-z0-9_-]{2,60}$/.test(fp.elementId) && !EXCLUDED_IDS.has(fp.elementId) && !/^stm-/i.test(fp.elementId)) {
           knownIds.add(fp.elementId);
         }
       }

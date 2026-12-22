@@ -734,6 +734,56 @@ test('v3.0.9 回归：零位移镜像防悬浮球乱飞、inert 隔离防穿透�
     bodyEl.classList.remove('stm-pure-reading');
     ui.syncOrbNativeModalYield();
     assert.equal(stateMod.dom.orbEl.getAttribute('data-stm-reading-hide'), null, '退出纯享阅读后悬浮球应立即恢复显示');
+
+    // 7. v3.0.11 真机报告回归：
+    // (a) 历史误收的 div.stm-float-track 在 purgeRememberedPanelEntries 时自动清除
+    stateMod.state.savedBalls['div.stm-float-track'] = { sig: 'div.stm-float-track', tag: 'div', classSelector: '.stm-float-track' };
+    stateMod.state.order.push('div.stm-float-track');
+    scanner.purgeRememberedPanelEntries();
+    assert.equal(Boolean(stateMod.state.savedBalls['div.stm-float-track']), false, '应自动清洗历史残留的 div.stm-float-track 指纹');
+    assert.equal(stateMod.state.order.includes('div.stm-float-track'), false, '应同步从排序列表移除 div.stm-float-track');
+
+    // (b) 酒馆原生 #bg1 (z-index: -1) 绝不误报 WARN_INVISIBLE_CLICK_BLOCKER
+    const bg1Layer = {
+      nodeType: 1,
+      tagName: 'DIV',
+      id: 'bg1',
+      className: '',
+      childElementCount: 0,
+      _style: { display: 'block', visibility: 'visible', pointerEvents: 'auto', position: 'fixed', opacity: '0', backgroundColor: 'transparent', zIndex: '-1' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 480, bottom: 982, width: 480, height: 982 }),
+      getAttribute: () => null,
+      closest: (s) => (String(s).includes('#bg1') ? bg1Layer : null),
+      classList: { contains: () => false },
+    };
+    const bgAudit = auditEnvironmentConflicts({
+      doc: { body: { children: [bg1Layer] }, getElementById: () => null, querySelectorAll: () => [], elementsFromPoint: () => [] },
+      hostWin: { innerWidth: 480, innerHeight: 982, getComputedStyle: (n) => n._style },
+      viewport: { vw: 480, vh: 982 },
+      inventory: { extensions: [], enabledExtensions: [], tavernScripts: [], enabledTavernScripts: [], containingBlockIssues: [], customThemes: [] },
+      externalErrors: [],
+    });
+    assert.equal(bgAudit.issues.some((i) => i.code === 'WARN_INVISIBLE_CLICK_BLOCKER'), false, '#bg1 负层级背景层不得误报透明点击劫持遮罩');
+
+    // (c) /scripts/i18n.js 中的 translateElement 报错应归因给酒馆本体，不得误栽赃给 translate 扩展
+    const i18nOwner = attributeErrorToOwner({
+      filename: 'http://127.0.0.1:8000/scripts/i18n.js',
+      stack: 'TypeError: Cannot read properties of null (reading \'split\')\n    at translateElement (http://127.0.0.1:8000/scripts/i18n.js:154:51)',
+      message: 'Uncaught TypeError: Cannot read properties of null (reading \'split\')',
+    }, {
+      extensions: [{ id: 'ext:translate', source: { pluginId: 'translate' }, metadata: { title: 'translate' }, state: { enabled: true } }],
+      tavernScripts: [],
+    });
+    assert.equal(i18nOwner.kind, 'sillytavern-core', 'scripts/i18n.js 报错应精准归属于酒馆本体而非 translate 扩展');
+
+    // (d) 首字母缩写前缀匹配：div#om-fab-main 应自动归属到 third-party/Outfit-Manager
+    const omNode = makeMockEl('DIV', { id: 'om-fab-main' });
+    const omOwner = attributeDomNodeOwner(omNode, {
+      extensions: [{ id: 'ext:third-party/Outfit-Manager', source: { pluginId: 'third-party/Outfit-Manager' }, metadata: { title: 'Outfit-Manager' }, state: { enabled: true } }],
+      tavernScripts: [],
+    });
+    assert.equal(omOwner.id, 'third-party/Outfit-Manager', 'div#om-fab-main 应匹配首字母缩写归属至 Outfit-Manager');
+
     ui.clearIdleHide();
   } finally {
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;

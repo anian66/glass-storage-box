@@ -3783,10 +3783,45 @@ export function onKeyDown(e) {
   }
 }
 
+let pendingDismissClickCleanup = null;
+
+function clearPendingDismissClickSuppressor() {
+  if (pendingDismissClickCleanup) {
+    const fn = pendingDismissClickCleanup;
+    pendingDismissClickCleanup = null;
+    fn();
+  }
+}
+
 export function onOutsidePointerDown(e) {
   if (!runtime.isOpen || runtime.isPickMode) return;
   const el = e?.target?.nodeType === 1 ? e.target : e?.target?.parentElement;
   if (el && el.closest && (el.closest(`#${ROOT_ID}`) || el.closest('#st-glass-dock-hub-overlay'))) return;
+
+  // 若用户在 #chat 正文空白/文字处轻触以关闭收纳盒面板，拦截本次配套 click 冒泡，防止误触发伴侣 (st-mate) 的「轻触正文进入全屏纯享阅读」导致顶底栏与悬浮球突然隐身
+  const inChat = Boolean(el?.closest?.('#chat'));
+  const hitInteractive = Boolean(
+    el?.closest?.(
+      'a[href], button, input, textarea, select, label, summary, iframe, video, audio, canvas, [contenteditable="true"], [role="button"], [role="tab"], [role="menuitem"], [role="switch"], .mes_buttons, .mes_edit_buttons, .swipe_left, .swipe_right, [data-rm-tool-menu], .stm-float-capsule, .stm-float-popover'
+    )
+  );
+  if (inChat && !hitInteractive && (doc.body?.classList?.contains?.('stm-tap-pure-enabled') || doc.getElementById?.('stm-float-capsule'))) {
+    clearPendingDismissClickSuppressor();
+    const swallowOnce = (ev) => {
+      clearPendingDismissClickSuppressor();
+      try { ev.stopPropagation?.(); } catch (_) {}
+      try { ev.stopImmediatePropagation?.(); } catch (_) {}
+    };
+    doc.addEventListener('click', swallowOnce, true);
+    const timer = setManagedTimeout(() => {
+      clearPendingDismissClickSuppressor();
+    }, 420);
+    pendingDismissClickCleanup = () => {
+      try { doc.removeEventListener('click', swallowOnce, true); } catch (_) {}
+      try { hostWin.clearTimeout(timer); } catch (_) {}
+    };
+  }
+
   setPanelOpen(false);
 }
 
