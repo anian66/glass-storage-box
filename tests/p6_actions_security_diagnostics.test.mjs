@@ -18,6 +18,7 @@ import {
   attributeDomNodeOwner,
   analyzePointHitStack,
   auditEnvironmentConflicts,
+  NATIVE_CRITICAL_CONTROLS,
 } from '../src/diagnostics/conflictSelfCheck.js';
 
 const tests = [];
@@ -432,6 +433,12 @@ test('环境冲突自动自检：顶栏遮挡、原生误隐藏、全屏透明�
   hubWithInlineDiag.setPage('diagnostics');
   const html = hubWithInlineDiag.buildHtml();
   assert.ok(html.includes('data-hub-diagnostics-host="1"'), '管理中心诊断页应直接渲染内嵌自检挂载容器');
+});
+
+test('预设删除垃圾桶 [data-preset-manager-delete] 与确认弹窗已纳入关键自检列表', () => {
+  const selectors = NATIVE_CRITICAL_CONTROLS.map((c) => c.selector);
+  assert.ok(selectors.includes('[data-preset-manager-delete]'), '必须包含 SillyTavern 原生 [data-preset-manager-delete]');
+  assert.ok(selectors.includes('#dialogue_popup_ok'), '必须包含删除确认弹窗确定按钮 #dialogue_popup_ok');
 });
 
 let passed = 0;

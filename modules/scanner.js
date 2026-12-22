@@ -63,9 +63,21 @@ export const FORBIDDEN_ANCESTOR_SELECTOR = [
   '#extensionsMenu',
   '#delete_oai_preset',
   '#delete_preset',
+  '#openai_preset_delete',
   '#settings_preset_openai',
   '#openai_preset_select',
   '[data-preset-manager]',
+  '[data-preset-manager-delete]',
+  '[data-preset-manager-update]',
+  '[data-preset-manager-new]',
+  '[data-preset-manager-rename]',
+  '[data-preset-manager-export]',
+  '[data-preset-manager-import]',
+  '.preset_delete',
+  '#dialogue_popup_ok',
+  '#dialogue_popup_cancel',
+  '.popup-button-ok',
+  '.popup-button-cancel',
   '#left-nav-panel',
   '#right-nav-panel',
   '#dialogue_popup',
@@ -155,7 +167,7 @@ export const NON_DOCK_PANEL_HOST_IDS = new Set([
   'wb-all-worldbooks-panel',
   'wb-frequent-entries-panel',
 ]);
-const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove))|\.(wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)|st-chatu8-click-trigger-(overlay|bubble|button)|st-chatu8-popup-overlay)\b/i;
+const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove)|delete_oai_preset|delete_preset|openai_preset|settings_preset|dialogue_popup|persona-management-button|extensions-settings-button|user-settings-button|sys-settings-button|ai-config-button|WI-SP-button|backgrounds-button|rightNavHolder|leftNavHolder|options_button|extensionsMenuButton|send_but)|\.(wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)|st-chatu8-click-trigger-(overlay|bubble|button)|st-chatu8-popup-overlay|preset_delete|fa-trash-can|fa-trash)\b|data-preset-manager/i;
 
 export function isInsideNonDockPanelHost(el) {
   if (!el || el.nodeType !== 1) return false;
@@ -184,21 +196,38 @@ function removeRememberedPanelEntry(sig) {
   }
 }
 
-function purgeRememberedPanelEntries() {
+export function purgeRememberedPanelEntries() {
   let changed = false;
-  // 先释放旧版本已经错误收纳的面板内按钮，恢复其插件原始状态。
+  // 先释放旧版本已经错误收纳的面板内按钮或酒馆原生/预设操作键，恢复其原始状态。
   for (const [sig, item] of Array.from(dockedItems.entries())) {
     const blockedByHostId = NON_DOCK_PANEL_HOST_IDS.has(item?.hostId || '');
     const isAutoToolbarChild = !state.manualSelectors.includes(sig) && isInsideToolbarOrPanelGroup(item?.el);
-    if (blockedByHostId || NON_DOCK_LEGACY_SIG_RE.test(sig) || isInsideNonDockPanelHost(item?.el) || isAutoToolbarChild) {
+    const inForbiddenNative = Boolean(item?.el && item.el.isConnected && isHardForbiddenZone(item.el));
+    if (blockedByHostId || inForbiddenNative || NON_DOCK_LEGACY_SIG_RE.test(sig) || isInsideNonDockPanelHost(item?.el) || isAutoToolbarChild) {
       try { undockElement(sig, false); } catch (_) {}
       removeRememberedPanelEntry(sig);
       changed = true;
     }
   }
-  // 迁移旧版本保存的 Shadow DOM 内部面板按钮指纹，避免启动时再次尝试恢复。
+  // 清理旧版本误存入 savedBalls / order / manualSelectors 的原生按键、预设删除键及面板内部按钮指纹。
   for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
-    if (NON_DOCK_PANEL_HOST_IDS.has(fp?.hostId || '') || NON_DOCK_LEGACY_SIG_RE.test(sig) || NON_DOCK_LEGACY_SIG_RE.test(fp?.id ? `#${fp.id}` : '')) {
+    const elId = fp?.elementId || fp?.id || '';
+    const titleStr = String(fp?.title || '');
+    const isPresetTrashTitle = /^(Delete the preset|删除预设|删除当前预设)$/i.test(titleStr.trim());
+    if (
+      NON_DOCK_PANEL_HOST_IDS.has(fp?.hostId || '') ||
+      (elId && EXCLUDED_IDS.has(elId)) ||
+      isPresetTrashTitle ||
+      NON_DOCK_LEGACY_SIG_RE.test(sig) ||
+      (elId && NON_DOCK_LEGACY_SIG_RE.test(`#${elId}`)) ||
+      (fp?.classSelector && NON_DOCK_LEGACY_SIG_RE.test(fp.classSelector))
+    ) {
+      removeRememberedPanelEntry(sig);
+      changed = true;
+    }
+  }
+  for (const sig of [...(state.order || []), ...(state.manualSelectors || [])]) {
+    if (NON_DOCK_LEGACY_SIG_RE.test(sig)) {
       removeRememberedPanelEntry(sig);
       changed = true;
     }

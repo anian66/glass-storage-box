@@ -139,10 +139,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.7';
+export const SCRIPT_VERSION = '3.0.8';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.8',
+    date: '2026-12-22',
+    items: [
+      '修复：多节点联合测算顶栏与顶栏图标真实高度（兼容 display:contents 美化主题与拖拽边界），彻底杜绝右上角按键被热区遮挡。',
+      '修复：补齐 [data-preset-manager-*] 原生预设删除垃圾桶保护、自动清洗历史误收脏缓存，并在预设抽屉或确认弹窗展开重叠时悬浮球自动让位。',
+    ],
+  },
   {
     version: '3.0.7',
     date: '2026-12-22',
@@ -554,8 +562,23 @@ export const EXCLUDED_IDS = new Set([
   'extensionsMenu',
   'delete_oai_preset',
   'delete_preset',
+  'openai_preset_delete',
   'settings_preset_openai',
   'openai_preset_select',
+  'dialogue_popup_ok',
+  'dialogue_popup_cancel',
+  'persona-management-button',
+  'extensions-settings-button',
+  'user-settings-button',
+  'sys-settings-button',
+  'ai-config-button',
+  'WI-SP-button',
+  'backgrounds-button',
+  'rightNavHolder',
+  'leftNavHolder',
+  'options_button',
+  'extensionsMenuButton',
+  'send_but',
   'sheld',
   'chat',
   'form_sheld',

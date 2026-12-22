@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.7",
+  "version": "3.0.8",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "e5a737070199910c768364b35aaadf9da90370a46cad9831c6a9c3ce01c36d9a",
+  "sha256": "43f18bf591b3cc2d221605bea3a8ea26516f75f62066bef5fab1d1692a972c84",
   "changelog": [
+    {
+      "version": "3.0.8",
+      "date": "2026-12-22",
+      "items": [
+        "修复：联合测算顶栏与顶栏图标真实高度（兼容 display:contents 美化主题与拖拽边界），彻底解决右上角按键被遮挡。",
+        "修复：补齐 [data-preset-manager-*] 预设删除垃圾桶保护、自动清洗历史脏缓存，并在预设抽屉或确认弹窗重叠时悬浮球自动让位。"
+      ]
+    },
     {
       "version": "3.0.7",
       "date": "2026-12-22",

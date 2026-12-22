@@ -726,9 +726,17 @@ function relocateOrbToSafePosition() {
 
   let topSafeMin = 14;
   try {
-    const topBar = doc.getElementById('top-settings-holder') || doc.getElementById('top-bar');
-    const tr = topBar?.getBoundingClientRect?.();
-    if (tr && tr.bottom > 0) topSafeMin = Math.max(14, Math.round(tr.bottom - offsetTop + 8));
+    const topCandidates = [
+      doc.getElementById('top-bar'),
+      doc.getElementById('top-settings-holder'),
+      ...(doc.querySelectorAll ? Array.from(doc.querySelectorAll('#top-settings-holder .drawer-icon, #top-bar .drawer-icon')).slice(0, 14) : []),
+    ];
+    for (const tc of topCandidates) {
+      const tr = tc?.getBoundingClientRect?.();
+      if (tr && tr.width >= 8 && tr.height >= 14 && tr.height <= 96 && (tr.bottom - offsetTop) <= 120) {
+        topSafeMin = Math.max(topSafeMin, Math.round(tr.bottom - offsetTop + 8));
+      }
+    }
   } catch (_) {}
 
   const candidates = [0.48, 0.56, 0.40, 0.64, 0.34, 0.70, 0.28];

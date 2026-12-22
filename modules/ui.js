@@ -22,6 +22,7 @@ import {
   dom,
   dockedItems,
   releasedElements,
+  externalEventCleanups,
   iconDataUrlCache,
   compareSemver,
   isAllowedUpdateUrl,
@@ -341,6 +342,7 @@ export function injectStyles() {
       z-index: 99952;
     }
     .st-dock-orb:active { cursor: grabbing; transform: scale(0.94); }
+    .st-dock-orb[data-modal-yield="true"] { pointer-events: none !important; opacity: 0.16 !important; }
     .st-dock-orb.is-dragging { transition: none !important; opacity: 0.95 !important; }
     .st-dock-orb.is-idle.side-right { transform: translateX(calc(22px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.62); border-radius: 16px 6px 6px 16px; }
     .st-dock-orb.is-idle.side-left { transform: translateX(calc(-22px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.62); border-radius: 6px 16px 16px 6px; }
@@ -2827,33 +2829,152 @@ export function schedulePositionOrb() {
   });
 }
 
-export function positionOrb() {
-  if (!dom.orbEl) return;
-  const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
-  const { w, h, margin } = getOrbDimensions();
-  const pos = getActiveOrbPosition();
-  let topMargin = 10;
+const NATIVE_DODGE_CONTROL_SELECTOR = [
+  '[data-preset-manager-delete]',
+  '[data-preset-manager-update]',
+  '[data-preset-manager-new]',
+  '[data-preset-manager-rename]',
+  '[data-preset-manager-export]',
+  '[data-preset-manager-import]',
+  '#delete_oai_preset',
+  '#delete_preset',
+  '#openai_preset_delete',
+  '#dialogue_popup_ok',
+  '#dialogue_popup_cancel',
+  '.popup-button-ok',
+  '.popup-button-cancel',
+  '#top-settings-holder .drawer-icon',
+  '#top-bar .drawer-icon',
+  '#rightNavHolder',
+  '#persona-management-button',
+  '#extensions-settings-button',
+  '#user-settings-button',
+].join(',');
+
+/**
+ * 联合测算酒馆顶栏与顶栏图标真实安全底边：
+ * 1) 即使美化主题将 #top-settings-holder 设为 display:contents（自身高度 0），仍会读取 #top-bar 与顶栏图标真实底边；
+ * 2) 过滤掉展开抽屉撑高的全屏容器（仅采信 top < 76 且 bottom <= 120 的顶栏条与顶栏按钮）。
+ */
+export function computeTopBarSafeMargin(offsetTop = 0, vh = 800, orbH = 46) {
+  let maxBottom = 0;
   try {
-    const topBarEl = doc.getElementById('top-settings-holder') || doc.getElementById('top-bar');
-    if (topBarEl && typeof topBarEl.getBoundingClientRect === 'function') {
-      const topBarRect = topBarEl.getBoundingClientRect();
-      const topBarBottom = Math.max(0, Math.round(topBarRect.bottom - offsetTop));
-      if (topBarBottom > 0) {
-        topMargin = Math.max(10, Math.min(Math.max(10, vh - h - 10), topBarBottom + 4));
+    const candidates = [
+      doc.getElementById('top-bar'),
+      doc.getElementById('top-settings-holder'),
+      ...(doc.querySelectorAll
+        ? Array.from(doc.querySelectorAll('#top-settings-holder .drawer-icon, #top-bar .drawer-icon, #rightNavHolder, #persona-management-button, #extensions-settings-button, #user-settings-button')).slice(0, 18)
+        : []),
+    ];
+    for (const el of candidates) {
+      if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+      const cs = hostWin.getComputedStyle?.(el);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) continue;
+      const r = el.getBoundingClientRect();
+      if (!r || r.width < 8 || r.height < 14 || r.height > 96) continue;
+      const relTop = r.top - offsetTop;
+      const relBottom = r.bottom - offsetTop;
+      if (relTop >= -8 && relTop < 76 && relBottom > 0 && relBottom <= 120) {
+        if (relBottom > maxBottom) maxBottom = relBottom;
       }
     }
   } catch (_) {}
-  const topPx = Math.max(topMargin, Math.min(vh - h - 10, Math.round(pos.topRatio * vh)));
+  if (maxBottom <= 0) return 10;
+  return Math.max(10, Math.min(Math.max(10, vh - orbH - 10), Math.round(maxBottom + 6)));
+}
 
-  dom.orbEl.style.top = `${offsetTop + topPx}px`;
+export function syncOrbNativeModalYield() {
+  if (!dom.orbEl) return;
+  if (runtime.isOpen || runtime.isPickMode) {
+    dom.orbEl.removeAttribute('data-modal-yield');
+    return;
+  }
+  let hasActiveModal = false;
+  try {
+    const modals = doc.querySelectorAll
+      ? Array.from(doc.querySelectorAll('dialog[open], #dialogue_popup, .popup, .swal2-container')).slice(0, 6)
+      : [];
+    for (const m of modals) {
+      if (!m || !m.isConnected) continue;
+      const cs = hostWin.getComputedStyle?.(m);
+      if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+      const r = m.getBoundingClientRect?.();
+      if (r && r.width > 120 && r.height > 70) {
+        hasActiveModal = true;
+        break;
+      }
+    }
+  } catch (_) {}
+  if (hasActiveModal) dom.orbEl.setAttribute('data-modal-yield', 'true');
+  else dom.orbEl.removeAttribute('data-modal-yield');
+}
+
+function dodgeOverlappingNativeControls(leftAbs, topAbs, w, h, minTopAbs, maxTopAbs) {
+  let adjustedTop = topAbs;
+  try {
+    if (!doc.querySelectorAll) return adjustedTop;
+    const controls = Array.from(doc.querySelectorAll(NATIVE_DODGE_CONTROL_SELECTOR)).slice(0, 32);
+    for (let pass = 0; pass < 2; pass++) {
+      let shifted = false;
+      const orbRight = leftAbs + w;
+      const orbBottom = adjustedTop + h;
+      for (const ctrl of controls) {
+        if (!ctrl || !ctrl.isConnected || typeof ctrl.getBoundingClientRect !== 'function') continue;
+        const cs = hostWin.getComputedStyle?.(ctrl);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) continue;
+        const r = ctrl.getBoundingClientRect();
+        if (!r || r.width < 8 || r.height < 8 || r.width > 180 || r.height > 90) continue;
+        // 水平与垂直均与悬浮球热区发生交集（含 4px 安全缓冲）
+        const hitX = Math.min(orbRight + 4, r.right) - Math.max(leftAbs - 4, r.left) > 0;
+        const hitY = Math.min(orbBottom + 4, r.bottom) - Math.max(adjustedTop - 4, r.top) > 0;
+        if (hitX && hitY) {
+          const downCandidate = Math.round(r.bottom + 8);
+          const upCandidate = Math.round(r.top - h - 8);
+          if (downCandidate <= maxTopAbs) {
+            adjustedTop = downCandidate;
+            shifted = true;
+            break;
+          } else if (upCandidate >= minTopAbs) {
+            adjustedTop = upCandidate;
+            shifted = true;
+            break;
+          }
+        }
+      }
+      if (!shifted) break;
+    }
+  } catch (_) {}
+  return Math.max(minTopAbs, Math.min(maxTopAbs, adjustedTop));
+}
+
+export function positionOrb() {
+  if (!dom.orbEl) return;
+  syncOrbNativeModalYield();
+  const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
+  const { w, h, margin } = getOrbDimensions();
+  const pos = getActiveOrbPosition();
+  const topMargin = computeTopBarSafeMargin(offsetTop, vh, h);
+  const maxTopRel = Math.max(topMargin, vh - h - 10);
+  const baseTopRel = Math.max(topMargin, Math.min(maxTopRel, Math.round(pos.topRatio * vh)));
+  const leftAbs = pos.side === 'left'
+    ? (offsetLeft + margin)
+    : (offsetLeft + Math.max(margin, vw - w - margin));
+  const finalTopAbs = dodgeOverlappingNativeControls(
+    leftAbs,
+    offsetTop + baseTopRel,
+    w,
+    h,
+    offsetTop + topMargin,
+    offsetTop + maxTopRel
+  );
+
+  dom.orbEl.style.top = `${finalTopAbs}px`;
+  dom.orbEl.style.left = `${leftAbs}px`;
+  dom.orbEl.style.right = 'auto';
   if (pos.side === 'left') {
-    dom.orbEl.style.left = `${offsetLeft + margin}px`;
-    dom.orbEl.style.right = 'auto';
     dom.orbEl.classList.add('side-left');
     dom.orbEl.classList.remove('side-right');
   } else {
-    dom.orbEl.style.left = `${offsetLeft + Math.max(margin, vw - w - margin)}px`;
-    dom.orbEl.style.right = 'auto';
     dom.orbEl.classList.add('side-right');
     dom.orbEl.classList.remove('side-left');
   }
@@ -3457,17 +3578,21 @@ export function bindUIEvents() {
     if (orbDrag.moved) {
       const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
       const { w, h } = getOrbDimensions();
+      const topSafe = computeTopBarSafeMargin(offsetTop, vh, h);
       dom.orbEl.style.left = `${Math.max(offsetLeft, Math.min(offsetLeft + vw - w, orbDrag.origLeft + dx))}px`;
-      dom.orbEl.style.top = `${Math.max(offsetTop + 8, Math.min(offsetTop + vh - h - 8, orbDrag.origTop + dy))}px`;
+      dom.orbEl.style.top = `${Math.max(offsetTop + topSafe, Math.min(offsetTop + vh - h - 8, orbDrag.origTop + dy))}px`;
     }
   });
 
   const commitOrbDragPosition = () => {
     const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
+    const { h } = getOrbDimensions();
+    const topSafe = computeTopBarSafeMargin(offsetTop, vh, h);
+    const minRatio = Math.min(0.85, Math.max(0.02, topSafe / Math.max(1, vh)));
     const rect = dom.orbEl.getBoundingClientRect();
     const centerX = rect.left + rect.width / 2 - offsetLeft;
     const nextSide = centerX < vw / 2 ? 'left' : 'right';
-    const nextRatio = Math.max(0.02, Math.min(0.92, (rect.top - offsetTop) / Math.max(1, vh)));
+    const nextRatio = Math.max(minRatio, Math.min(0.92, (rect.top - offsetTop) / Math.max(1, vh)));
     saveActiveOrbPosition(nextSide, nextRatio);
     saveState();
     positionOrb();
@@ -3571,6 +3696,19 @@ export function bindUIEvents() {
   }, { passive: false });
 
   // 不传入 { signal } 选项对象，兼容旧版 iOS Safari / Android WebView（cleanup() 中已显式 removeEventListener）
+  const onNativeDrawerOrModalSync = (ev) => {
+    if (runtime.isCleanedUp) return;
+    const t = ev?.target;
+    if (t && t.closest && t.closest(`#${ROOT_ID}`)) return;
+    schedulePositionOrb();
+    setManagedTimeout(() => {
+      if (!runtime.isCleanedUp) schedulePositionOrb();
+    }, 200);
+  };
+  doc.addEventListener('click', onNativeDrawerOrModalSync, { capture: true, passive: true });
+  externalEventCleanups.push(() => {
+    try { doc.removeEventListener('click', onNativeDrawerOrModalSync, true); } catch (_) {}
+  });
   doc.addEventListener('pointerdown', onTrackPointerType, { capture: true, passive: true });
   doc.addEventListener('pointerdown', onOutsidePointerDown, false);
   doc.addEventListener('keydown', onKeyDown, false);
