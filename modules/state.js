@@ -29,6 +29,7 @@ export const myFrame = (() => {
 
 export const PREHIDE_STYLE_ID = 'st-glass-dock-prehide-style';
 export const DIAG_MAX_ERRORS = 25;
+export const DIAG_MAX_EXTERNAL_ERRORS = 15;
 export const REMEMBERED_RESTORE_TIMEOUT_MS = 60000;
 export const CLONE_MAX_NODES = 120;
 
@@ -52,6 +53,7 @@ export function resetWatchedExtRoots() {
   watchedExtRoots = new WeakSet();
 }
 export const diagRuntimeErrors = [];
+export const diagExternalErrors = [];
 export const managedTimers = new Set();
 export const externalEventCleanups = [];
 
@@ -72,6 +74,10 @@ export const runtime = {
   isDiagOpen: false,
   editingSig: null,
   lastDiagResult: null,
+  lastPointProbeResult: null,
+  lastIsolationTest: null,
+  isPointProbing: false,
+  isIsolationTesting: false,
   isScanning: false,
   isInternalReparenting: false,
   isRestoringRemembered: false,
@@ -133,10 +139,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.6';
+export const SCRIPT_VERSION = '3.0.7';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.7',
+    date: '2026-12-22',
+    items: [
+      '新增：诊断中心升级跨扩展/脚本冲突自检引擎，自动排查按键遮挡、误隐藏、透明浮层与第三方脚本报错归属，并直接内嵌至统一管理中心。',
+      '新增：支持「指哪查哪」屏幕点击冲突探测与「暂停 8 秒对比自测」，无需打开控制台即可定位具体冲突插件并一键自助修复或导出脱敏报告。',
+    ],
+  },
   {
     version: '3.0.6',
     date: '2026-12-21',

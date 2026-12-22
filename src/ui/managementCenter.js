@@ -34,6 +34,7 @@ export class ManagementCenterUI {
     getTheme = () => 'light',
     getAccentColor = () => '',
     mountAppearanceSettings = null,
+    mountDiagnosticsPanel = null,
     onOpenLegacyDiagnostics = null,
     onOpenLegacySettings = null,
   } = {}) {
@@ -45,6 +46,7 @@ export class ManagementCenterUI {
     this._getTheme = getTheme;
     this._getAccentColor = getAccentColor;
     this._mountAppearanceSettings = mountAppearanceSettings;
+    this._mountDiagnosticsPanel = mountDiagnosticsPanel;
     this._onOpenLegacyDiagnostics = onOpenLegacyDiagnostics;
     this._onOpenLegacySettings = onOpenLegacySettings;
 
@@ -334,16 +336,23 @@ export class ManagementCenterUI {
         ${this._renderCardGrid(items)}
       `;
     } else if (this._activePage === 'diagnostics') {
+      const hasInlineDiag = typeof this._mountDiagnosticsPanel === 'function';
       mainBody = `
-        <div class="st-hub-stats">
-          <div class="st-hub-stat-card"><div style="font-size:12px;color:var(--hub-muted);">已注册扩展适配器</div><div style="font-size:20px;font-weight:700;">${compat.adapters.length}</div></div>
-          <div class="st-hub-stat-card"><div style="font-size:12px;color:var(--hub-muted);">重复接管冲突</div><div style="font-size:20px;font-weight:700;">${compat.conflicts.length}</div></div>
+        <div class="st-hub-diagnostics-wrap">
+          <div class="st-hub-stats" style="margin-bottom:0;">
+            <div class="st-hub-stat-card"><div style="font-size:12px;color:var(--hub-muted);">已扫描第三方扩展</div><div style="font-size:20px;font-weight:700;">${compat.extensionsCount}</div></div>
+            <div class="st-hub-stat-card"><div style="font-size:12px;color:var(--hub-muted);">已注册扩展适配器</div><div style="font-size:20px;font-weight:700;">${compat.adapters.length}</div></div>
+            <div class="st-hub-stat-card"><div style="font-size:12px;color:var(--hub-muted);">适配器接管冲突</div><div style="font-size:20px;font-weight:700;">${compat.conflicts.length}</div></div>
+          </div>
+          ${hasInlineDiag
+            ? `<div class="st-hub-diagnostics-host" data-hub-diagnostics-host="1"></div>`
+            : `<button type="button" class="st-hub-btn st-hub-btn-primary" data-hub-action="open-legacy-diagnostics">打开悬浮窗实时诊断面板</button>`
+          }
         </div>
-        <button type="button" class="st-hub-btn st-hub-btn-primary" data-hub-action="open-legacy-diagnostics">打开悬浮窗实时诊断面板</button>
       `;
     } else if (this._activePage === 'settings') {
       mainBody = `
-               <div class="st-hub-settings-wrap">
+        <div class="st-hub-settings-wrap">
           <div class="st-hub-settings-bar">
             <div style="font-size:13px;">当前毛玻璃主题：<strong data-hub-theme-label="1">${esc(theme)}</strong></div>
             <button type="button" class="st-hub-btn st-hub-btn-primary" data-hub-action="sync-all">立即同步全部资源与扩展</button>
@@ -539,7 +548,7 @@ export class ManagementCenterUI {
     }
   }
 
-    _syncShellThemeVars() {
+  _syncShellThemeVars() {
     if (!this._overlayEl) return;
     const shell = this._overlayEl.querySelector?.('.st-hub-shell');
     if (!shell) return;
@@ -605,6 +614,13 @@ export class ManagementCenterUI {
           this._mountAppearanceSettings(apHost, {
             refreshTheme: () => this._syncShellThemeVars(),
           });
+        }
+      }
+
+      if (this._activePage === 'diagnostics' && typeof this._mountDiagnosticsPanel === 'function') {
+        const diagHost = this._overlayEl.querySelector?.('[data-hub-diagnostics-host]');
+        if (diagHost) {
+          this._mountDiagnosticsPanel(diagHost);
         }
       }
 

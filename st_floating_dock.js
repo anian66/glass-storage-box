@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v3.0.6 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
+ * 玻璃收纳盒 v3.0.7 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
  * 适用环境：SillyTavern 原生扩展（支持 ES Modules 原生加载）
  * 模块结构：
  *  - ./modules/state.js       : 宿主环境、持久化配置、IndexedDB 图标库与共享运行时状态
@@ -75,7 +75,7 @@ import {
   onPickSuppressEvent,
   cancelSortDrag,
 } from './modules/ui.js';
-import { onDiagWinError, onDiagRejection } from './modules/diagnostics.js';
+import { onDiagWinError, onDiagRejection, cleanupDiagnosticsTools } from './modules/diagnostics.js';
 import { lifecycle } from './src/core/lifecycle.js';
 import { eventBus } from './src/core/eventBus.js';
 import { wireDockServices, disposeDockServices } from './src/services/dockService.js';
@@ -110,6 +110,7 @@ const watchedExtRootRefs = new Set();
 export function cleanup() {
   if (runtime.isCleanedUp) return;
   runtime.isCleanedUp = true;
+  cleanupDiagnosticsTools();
   disposeDockServices();
   lifecycle.dispose();
   eventBus.clear();

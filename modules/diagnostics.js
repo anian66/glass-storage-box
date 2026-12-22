@@ -1,5 +1,5 @@
 /**
- * diagnostics.js — 错误捕获（来源过滤 + 敏感脱敏）、冲突诊断扫描与报告导出引擎
+ * diagnostics.js — 错误捕获（自身/第三方双池归因 + 敏感脱敏）、跨扩展冲突自检、「指哪查哪」点击探针、「8 秒暂停隔离测试」与报告导出引擎
  */
 import {
   hostWin,
@@ -7,14 +7,18 @@ import {
   ROOT_ID,
   SCRIPT_VERSION,
   DIAG_MAX_ERRORS,
+  DIAG_MAX_EXTERNAL_ERRORS,
   state,
   runtime,
   dom,
   dockedItems,
   releasedElements,
   diagRuntimeErrors,
+  diagExternalErrors,
   saveState,
   updatePreHideStyles,
+  getActiveOrbPosition,
+  saveActiveOrbPosition,
   getViewportSize,
   getDeviceProfileKey,
   isPrimaryTouchDevice,
@@ -27,8 +31,14 @@ import {
   isElementExpandedPanel,
   restoreRememberedBalls,
   scanFloatingElements,
+  getElementSignature,
+  getTavernScriptEntries,
+  findMatchingTavernScriptName,
+  findMatchingExtensionDrawerTitle,
+  extractExtensionDirName,
 } from './scanner.js';
 import {
+  reparentTrippedSigs,
   hasFrameworkVdomMarker,
   getNativeReparentBlockReason,
   hasEmbeddedPopupOrPanel,
@@ -36,14 +46,34 @@ import {
   dispatchTapSequence,
   triggerOriginalElement,
   switchItemDockMode,
+  parkEl,
   unparkEl,
+  isElParked,
   pruneDeadItems,
   undockElement,
 } from './dockEngine.js';
 import { invokeAction } from '../src/core/serviceBridge.js';
-const switchSubView = (...args) => invokeAction('ui:switchSubView', ...args);
+import {
+  collectEnvironmentInventory,
+  attributeErrorToOwner,
+  attributeDomNodeOwner,
+  analyzePointHitStack,
+  auditEnvironmentConflicts,
+  NATIVE_CRITICAL_CONTROLS,
+} from '../src/diagnostics/conflictSelfCheck.js';
 
-const DOCK_ORIGIN_RE = /(st_floating_dock|glass-storage-box|st-glass-dock|st-dock|modules\/(?:state|scanner|dockEngine|ui|diagnostics)\.js)/i;
+const switchSubView = (...args) => invokeAction('ui:switchSubView', ...args);
+const setPanelOpen = (...args) => invokeAction('ui:setPanelOpen', ...args);
+const openManagementCenter = (...args) => invokeAction('ui:openManagementCenter', ...args);
+const closeManagementCenter = (...args) => invokeAction('ui:closeManagementCenter', ...args);
+const cancelPickMode = () => invokeAction('ui:cancelPickMode');
+const positionOrbNow = () => invokeAction('ui:positionOrb');
+
+const HUB_OVERLAY_ID = 'st-glass-dock-hub-overlay';
+const DOCK_ORIGIN_RE = /(st_floating_dock|glass-storage-box|st-glass-dock|st-dock|modules\/(?:state|scanner|dockEngine|ui|diagnostics)\.js|src\/(?:core|adapters|scanners|services|ui|diagnostics)\/)/i;
+
+let activeProbeDisposer = null;
+let activeBypassDisposer = null;
 
 /**
  * 脱敏敏感凭据、密钥、邮箱、本地用户路径与 URL 查询参数，防止导出诊断报告时泄露隐私。
@@ -96,8 +126,78 @@ export function sanitizeForExport(value, depth = 0) {
   return out;
 }
 
+function getAttributionHelpers() {
+  return {
+    rootId: ROOT_ID,
+    hubOverlayId: HUB_OVERLAY_ID,
+    findMatchingTavernScriptName,
+    findMatchingExtensionDrawerTitle,
+    extractExtensionDirName,
+  };
+}
+
+export function buildLiveEnvironmentInventory() {
+  return collectEnvironmentInventory({
+    hostWin,
+    doc,
+    stContext: hostWin?.SillyTavern?.getContext?.() || null,
+    tavernHelper: hostWin?.TavernHelper || null,
+    scriptEntries: getTavernScriptEntries(),
+  });
+}
+
+export function computeLiveOrbRect() {
+  if (dom.orbEl) {
+    try {
+      const r = dom.orbEl.getBoundingClientRect();
+      if (r && r.width > 0 && r.height > 0) {
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      }
+    } catch (_) {}
+  }
+  const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
+  const shape = state.appearance?.orbShape || 'squircle';
+  const scale = Math.max(0.75, Math.min(1.45, Number(state.appearance?.orbScale) || 1));
+  const dims = shape === 'bar'
+    ? { w: Math.round(16 * scale), h: Math.round(38 * scale), margin: 0 }
+    : (shape === 'bookmark'
+      ? { w: Math.round(24 * scale), h: Math.round(38 * scale), margin: 0 }
+      : (shape === 'circle'
+        ? { w: Math.round(48 * scale), h: Math.round(48 * scale), margin: 10 }
+        : { w: Math.round(46 * scale), h: Math.round(46 * scale), margin: 10 }));
+  const pos = getActiveOrbPosition();
+  const topPx = Math.max(10, Math.min(vh - dims.h - 10, Math.round(pos.topRatio * vh)));
+  const leftPx = pos.side === 'left' ? dims.margin : Math.max(dims.margin, vw - dims.w - dims.margin);
+  return {
+    left: offsetLeft + leftPx,
+    top: offsetTop + topPx,
+    right: offsetLeft + leftPx + dims.w,
+    bottom: offsetTop + topPx + dims.h,
+    width: dims.w,
+    height: dims.h,
+  };
+}
+
+export function getEnvironmentAuditOptionsSnapshot() {
+  const { vw, vh } = getViewportSize();
+  return {
+    doc,
+    hostWin,
+    orbRect: computeLiveOrbRect(),
+    viewport: { vw, vh },
+    rootId: ROOT_ID,
+    hubOverlayId: HUB_OVERLAY_ID,
+    preHideStyleEl: dom.preHideStyleEl,
+    isPickMode: Boolean(runtime.isPickMode),
+    pickSuppressUntil: Number(runtime.pickSuppressUntil || 0),
+    reparentTrippedSigs,
+    inventory: buildLiveEnvironmentInventory(),
+    helpers: getAttributionHelpers(),
+  };
+}
+
 /**
- * 来源过滤：仅记录与玻璃收纳盒自身或当前已收纳元素直接相关的错误，忽略酒馆及其他无关插件的页面报错。
+ * 来源判定：区分「与玻璃收纳盒自身或已收纳节点直接相关的报错」与「页面其他第三方扩展/脚本自身抛出的报错」。
  */
 export function isDockRelatedError(filename = '', stack = '', message = '') {
   const combined = `${filename}\n${stack}\n${message}`;
@@ -130,15 +230,53 @@ export function recordDiagError(code, scope, message, err = null, extra = null) 
   } catch (_) {}
 }
 
+/**
+ * 记录其他第三方扩展/脚本自身报错（独立池、同源去重合并、不点亮收纳盒红点，专用于自检时帮用户定位哪个外部脚本崩了）。
+ */
+export function recordExternalScriptError(filename = '', message = '', stack = '', loc = '') {
+  try {
+    const inventory = buildLiveEnvironmentInventory();
+    const owner = attributeErrorToOwner({ filename, stack, message }, inventory);
+    const cleanMsg = redactSensitiveText(String(message || 'Script error')).slice(0, 220);
+    if (!cleanMsg || cleanMsg === 'ResizeObserver loop completed with undelivered notifications.' || cleanMsg === 'ResizeObserver loop limit exceeded') {
+      return;
+    }
+    const cleanLoc = redactSensitiveText(String(loc || filename || '')).slice(0, 180);
+    const cleanStack = redactSensitiveText(String(stack || '').split('\n').slice(0, 4).join('\n')).slice(0, 500);
+    const existing = diagExternalErrors.find((e) => e.ownerLabel === owner.label && e.message === cleanMsg);
+    if (existing) {
+      existing.count = (existing.count || 1) + 1;
+      existing.time = new Date().toISOString();
+      return;
+    }
+    diagExternalErrors.push({
+      time: new Date().toISOString(),
+      ownerKind: owner.kind,
+      ownerId: owner.id,
+      ownerLabel: owner.label,
+      message: cleanMsg,
+      location: cleanLoc,
+      stack: cleanStack,
+      count: 1,
+    });
+    if (diagExternalErrors.length > DIAG_MAX_EXTERNAL_ERRORS) {
+      diagExternalErrors.splice(0, diagExternalErrors.length - DIAG_MAX_EXTERNAL_ERRORS);
+    }
+  } catch (_) {}
+}
+
 export function onDiagWinError(ev) {
   if (runtime.isCleanedUp) return;
   try {
     const msg = ev?.message || 'Script error';
     const file = ev?.filename || '';
     const stack = ev?.error?.stack ? String(ev.error.stack) : '';
-    if (!isDockRelatedError(file, stack, msg)) return;
     const loc = file ? `${redactSensitiveText(file)}:${ev?.lineno || 0}:${ev?.colno || 0}` : '';
-    recordDiagError('ERR_PAGE_RUNTIME', 'window.error', msg, ev?.error || null, { location: loc });
+    if (isDockRelatedError(file, stack, msg)) {
+      recordDiagError('ERR_PAGE_RUNTIME', 'window.error', msg, ev?.error || null, { location: loc });
+    } else {
+      recordExternalScriptError(file, msg, stack, loc);
+    }
   } catch (_) {}
 }
 
@@ -148,8 +286,11 @@ export function onDiagRejection(ev) {
     const reason = ev?.reason;
     const msg = reason && reason.message ? reason.message : String(reason || 'Unhandled promise rejection');
     const stack = reason && reason.stack ? String(reason.stack) : '';
-    if (!isDockRelatedError('', stack, msg)) return;
-    recordDiagError('ERR_PROMISE_REJECTION', 'unhandledrejection', msg, reason instanceof Error ? reason : null);
+    if (isDockRelatedError('', stack, msg)) {
+      recordDiagError('ERR_PROMISE_REJECTION', 'unhandledrejection', msg, reason instanceof Error ? reason : null);
+    } else {
+      recordExternalScriptError('', msg, stack, '');
+    }
   } catch (_) {}
 }
 
@@ -161,7 +302,7 @@ export function syncDiagBadge() {
   dom.diagBtn.classList.toggle('has-diag-warn', !hasErr && hasWarn);
 }
 
-// ==================== v2.0.5 内置错误扫描与冲突诊断引擎 ====================
+// ==================== 内置跨扩展冲突自检与节点快照引擎 ====================
 
 export function describeElSnapshot(el) {
   if (!el || el.nodeType !== 1) return { connected: false };
@@ -205,15 +346,19 @@ export function runDiagnosticScan() {
   const issues = [];
   const itemsSummary = [];
   const { vw, vh } = getViewportSize();
+  const inventory = buildLiveEnvironmentInventory();
+  const helpers = getAttributionHelpers();
 
-  // 1. 逐项扫描已收纳悬浮窗
+  // 1. 逐项扫描已收纳悬浮窗（附带精准扩展/脚本来源归因）
   for (const [sig, item] of dockedItems.entries()) {
     const el = item.el;
     const label = item.labelEl?.textContent || sig;
     const snap = describeElSnapshot(el);
+    const owner = el ? attributeDomNodeOwner(el, inventory, helpers) : { label: '未知来源', kind: 'unknown' };
     itemsSummary.push({
       sig,
       label,
+      ownerLabel: owner.label,
       dockMode: item.dockMode,
       userMode: state.itemModes?.[sig] || 'auto',
       expandedOpen: Boolean(item.expandedOpen),
@@ -228,10 +373,11 @@ export function runDiagnosticScan() {
         title: `「${label}」的原按钮不见了`,
         sig,
         targetName: label,
+        ownerLabel: owner.label,
         reason: '这个小插件刚刚被关掉、删掉，或者自己刷新变了样子，盒子暂时找不到它。',
         solution: '点下面「一键修复」让盒子重新找一下；如果还是不行，刷新一下页面就行。',
         fixAction: 'rescan-item',
-        snippet: JSON.stringify({ sig, dockMode: item.dockMode, snapshot: snap }, null, 2),
+        snippet: JSON.stringify({ sig, owner: owner.label, dockMode: item.dockMode, snapshot: snap }, null, 2),
       });
       continue;
     }
@@ -245,10 +391,11 @@ export function runDiagnosticScan() {
           title: `「${label}」自己跑出格子啦`,
           sig,
           targetName: label,
-          reason: '这个图标原本直接放进了盒子里，但原插件又悄悄把它拉回别处了，所以盒子里变空、点不动。',
+          ownerLabel: owner.label,
+          reason: `这个图标原本直接放进了盒子里，但【${owner.label}】又悄悄把它拉回别处了，所以盒子里变空、点不动。`,
           solution: '点下面「一键修复」换用更稳的「影子代点」方式就行，不会再乱跑。',
           fixAction: 'switch-mirror',
-          snippet: JSON.stringify({ sig, dockMode: 'reparent', inStage, snapshot: snap }, null, 2),
+          snippet: JSON.stringify({ sig, owner: owner.label, dockMode: 'reparent', inStage, snapshot: snap }, null, 2),
         });
       }
 
@@ -256,8 +403,6 @@ export function runDiagnosticScan() {
       const inlinePe = el.style?.getPropertyValue?.('pointer-events') || '';
       const inlinePePrio = el.style?.getPropertyPriority?.('pointer-events') || '';
       const hasParkedClass = el.classList?.contains?.('st-dock-parked');
-      // 仅在真正被收纳盒停泊属性/预隐藏 clip-path/收纳盒施加的 !important 内联 pointer-events:none 锁死时才报错；
-      // 不把原插件自身外壳（如 om-fab-main 外层非 !important 的 pointer-events:none、内层按钮可点击）误报为锁死！
       let hasInteractiveChild = false;
       if (inlinePe === 'none' && !clipVal.includes('100%') && snap.attrs.parked !== '1' && !hasParkedClass) {
         try {
@@ -280,11 +425,13 @@ export function runDiagnosticScan() {
           title: `「${label}」被隐身罩住啦，暂时点不动`,
           sig,
           targetName: label,
+          ownerLabel: owner.label,
           reason: '盒子的隐藏保护还没解开，把这个图标罩住了，所以看起来隐身或者点了没反应。',
           solution: '点下面「一键修复」，马上就能帮它解锁。',
           fixAction: 'fix-reparent-clip',
           snippet: JSON.stringify({
             sig,
+            owner: owner.label,
             clipPath: snap.computed?.clipPath,
             inlinePointerEvents: inlinePe,
             pointerEvents: snap.computed?.pointerEvents,
@@ -301,10 +448,11 @@ export function runDiagnosticScan() {
           title: `「${label}」比较娇气，不适合直接搬进盒子`,
           sig,
           targetName: label,
-          reason: '这个插件直接搬走原按钮容易点不开、样子变乱甚至报错。',
+          ownerLabel: owner.label,
+          reason: `【${owner.label}】使用了现代前端虚拟节点或隔离容器，直接搬走原按钮容易点不开、样子变乱甚至报错。`,
           solution: '强烈建议点下面「一键修复」，改成更安全的「影子代点」方式。',
           fixAction: 'switch-mirror',
-          snippet: JSON.stringify({ sig, inShadow: snap.inShadow, vdom: true, snapshot: snap }, null, 2),
+          snippet: JSON.stringify({ sig, owner: owner.label, inShadow: snap.inShadow, vdom: true, snapshot: snap }, null, 2),
         });
       }
 
@@ -315,10 +463,11 @@ export function runDiagnosticScan() {
           title: `「${label}」点开时窗口可能会被盒子挡住`,
           sig,
           targetName: label,
+          ownerLabel: owner.label,
           reason: '这个按钮和它的大窗口是连在一起的，直接塞进小格子里，展开时容易被切掉一半。',
           solution: '点下面「一键修复」改成「影子代点」，这样窗口就能完整展开啦。',
           fixAction: 'switch-mirror',
-          snippet: JSON.stringify({ sig, childrenCount: el.children?.length || 0, snapshot: snap }, null, 2),
+          snippet: JSON.stringify({ sig, owner: owner.label, childrenCount: el.children?.length || 0, snapshot: snap }, null, 2),
         });
       }
     } else {
@@ -330,10 +479,11 @@ export function runDiagnosticScan() {
           title: `「${label}」已经打开，但被挡住点不了`,
           sig,
           targetName: label,
+          ownerLabel: owner.label,
           reason: '这个插件的窗口已经弹出来了，但盒子忘了放开点击权限，所以暂时操作不了。',
           solution: '点下面「一键修复」立刻解锁；如果还不行，可以把它移出盒子单独用。',
           fixAction: 'unpark-item',
-          snippet: JSON.stringify({ sig, expandedOpen: item.expandedOpen, snapshot: snap }, null, 2),
+          snippet: JSON.stringify({ sig, owner: owner.label, expandedOpen: item.expandedOpen, snapshot: snap }, null, 2),
         });
       }
 
@@ -344,10 +494,11 @@ export function runDiagnosticScan() {
           title: `「${label}」现在自己藏起来了`,
           sig,
           targetName: label,
-          reason: '原插件把自己的按钮藏起来了（可能是还没开，或者只在聊天页才出现），所以点它可能没反应。',
-          solution: '可以先点「测试点击」试试能不能叫醒它，或者去扩展设置看看是不是关掉了。',
+          ownerLabel: owner.label,
+          reason: `【${owner.label}】把自己的按钮藏起来了（可能是还没开，或者只在进入聊天页才出现），所以点它可能没反应。`,
+          solution: '可以先点「测试点击」试试能不能叫醒它，或者去对应扩展/脚本设置里看看是不是关掉了。',
           fixAction: null,
-          snippet: JSON.stringify({ sig, snapshot: snap }, null, 2),
+          snippet: JSON.stringify({ sig, owner: owner.label, snapshot: snap }, null, 2),
         });
       }
 
@@ -364,6 +515,7 @@ export function runDiagnosticScan() {
           title: `「${label}」里面藏着不止一个小按钮（正常小提醒）`,
           sig,
           targetName: label,
+          ownerLabel: owner.label,
           reason: '这个图标里面有好几个能点的地方，平时一般都能正常打开，只是偶尔可能点偏（比如点成关闭或静音）。',
           solution: reparentBlockReason
             ? `如果平时点开都正常，直接忽略就行。当前节点不适合原生直移：${reparentBlockReason}。`
@@ -371,6 +523,7 @@ export function runDiagnosticScan() {
           fixAction: reparentBlockReason ? null : 'switch-reparent',
           snippet: JSON.stringify({
             sig,
+            owner: owner.label,
             outerTag: el.tagName,
             innerBtnTag: innerBtn.tagName,
             innerBtnId: innerBtn.id || '',
@@ -394,58 +547,98 @@ export function runDiagnosticScan() {
         title: `「${label}」刚才试着点了一下，好像没反应`,
         sig,
         targetName: label,
-        reason: `用现在的「${item.dockMode === 'reparent' ? '直接放进盒子里' : '镜像代理'}」方式点完后，屏幕上没有检测到窗口变化。模拟点击不等于真实手指点击，部分插件会要求事件直接命中内部画布或原始按钮。`,
+        ownerLabel: owner.label,
+        reason: `用现在的「${item.dockMode === 'reparent' ? '直接放进盒子里' : '镜像代理'}」方式点完【${owner.label}】后，屏幕上没有检测到窗口变化。模拟点击不等于真实手指点击，部分插件会要求事件直接命中内部画布或原始按钮。`,
         solution: item.dockMode === 'reparent'
           ? '可以先切回「镜像代理」再测一次；如果仍无响应，使用「移出恢复」让原悬浮窗回到桌面。'
           : (reparentBlockReason
-            ? `当前不允许安全地改成原生直移（${reparentBlockReason}）。建议点「一键修复」移出并恢复原悬浮窗，避免继续隐藏一个无法可靠代点的按钮。`
+            ? `当前不允许安全地改成原生直移（${reparentBlockReason}）。建议点「移出恢复此项」恢复原悬浮窗，避免继续隐藏一个无法可靠代点的按钮。`
             : '可以点「一键修复」切换为「原生直移」再测试；若仍无响应，再移出恢复。'),
         fixAction,
-        snippet: JSON.stringify({ sig, trace: item.lastTriggerTrace, snapshot: snap, reparentBlockReason }, null, 2),
+        snippet: JSON.stringify({ sig, owner: owner.label, trace: item.lastTriggerTrace, snapshot: snap, reparentBlockReason }, null, 2),
       });
     }
   }
 
-  // 2. 检测新旧双开冲突与第三方收纳盒共存冲突
+  // 2. 检测新旧双开冲突（自动点名酒馆助手里的旧版脚本名）与第三方收纳盒共存冲突
   let rootCount = 0;
   try {
     rootCount = doc.querySelectorAll ? doc.querySelectorAll(`#${ROOT_ID}`).length : 0;
   } catch (_) {}
-  if (rootCount > 1 || runtime.legacyDualScriptDetected) {
+  const legacyScriptHit = inventory.tavernScripts.find((s) =>
+    s.enabled !== false && (
+      /玻璃收纳盒|glass\s*storage\s*box/i.test(s.name) ||
+      (typeof s.content === 'string' && s.content.includes('st-glass-dock-root'))
+    )
+  );
+  if (rootCount > 1 || runtime.legacyDualScriptDetected || legacyScriptHit) {
+    const legacyNameHint = legacyScriptHit ? `（已定位到酒馆助手脚本：「${legacyScriptHit.name}」）` : '';
     issues.push({
       severity: 'error',
       code: 'ERR_DUPLICATE_SELF_INSTANCE',
-      title: '检测到「玻璃收纳盒」旧版脚本与新版扩展同时开着',
+      title: `检测到「玻璃收纳盒」旧版脚本与新版扩展同时开着${legacyNameHint}`,
       sig: '',
-      targetName: '全局环境',
+      targetName: legacyScriptHit ? `酒馆助手脚本「${legacyScriptHit.name}」` : '全局环境',
+      ownerLabel: legacyScriptHit ? `酒馆助手脚本「${legacyScriptHit.name}」` : '新旧双开冲突',
       reason: '同时开启了酒馆助手里的旧版收纳盒脚本和顶部扩展版，两边一起抢同一个按钮会导致显示错乱或按键消失。',
-      solution: '请去「酒馆助手 (TavernHelper)」里关掉或删掉旧版玻璃收纳盒脚本，只保留扩展版并刷新页面。',
+      solution: `请去「酒馆助手 (TavernHelper)」里关掉或删掉旧版脚本${legacyScriptHit ? `「${legacyScriptHit.name}」` : ''}，只保留顶部扩展版并刷新页面。`,
       fixAction: null,
-      snippet: JSON.stringify({ rootCount, legacyDualScriptDetected: Boolean(runtime.legacyDualScriptDetected) }, null, 2),
+      snippet: JSON.stringify({
+        rootCount,
+        legacyDualScriptDetected: Boolean(runtime.legacyDualScriptDetected),
+        matchedLegacyScript: legacyScriptHit ? legacyScriptHit.name : null,
+      }, null, 2),
     });
   }
+
   const conflictBoxes = [];
   for (const sel of ['.edge-panel-root', '#capture-mode-overlay', '#st-dock-manager', '.floating-dock-root']) {
     try {
       const found = doc.querySelector(sel);
-      if (found && found.id !== ROOT_ID) conflictBoxes.push(sel);
+      if (found && found.id !== ROOT_ID) {
+        const boxOwner = attributeDomNodeOwner(found, inventory, helpers);
+        conflictBoxes.push({ selector: sel, owner: boxOwner.label });
+      }
     } catch (_) {}
   }
   if (conflictBoxes.length > 0) {
+    const ownerStr = Array.from(new Set(conflictBoxes.map((b) => b.owner))).join('、');
     issues.push({
       severity: 'warn',
       code: 'ERR_THIRD_PARTY_DOCK_CONFLICT',
-      title: `发现别的收纳盒也在同时开着，可能会抢图标打架`,
+      title: `发现另一个收纳插件也在同时运行（${ownerStr}）`,
       sig: '',
-      targetName: '全局环境',
-      reason: '同时开了好几个悬浮球收纳插件，大家一起抢同一个小图标，容易闪烁、消失或者点不开。',
+      targetName: ownerStr,
+      ownerLabel: conflictBoxes[0].owner,
+      reason: `同时开了多个悬浮球收纳插件（${ownerStr}），两边一起抢同一个小图标，容易闪烁、消失或者点不开。`,
       solution: '建议只留一个收纳盒，或者在另一个收纳插件里把冲突的图标放行。',
       fixAction: null,
-      snippet: JSON.stringify({ conflictSelectors: conflictBoxes }, null, 2),
+      snippet: JSON.stringify({ conflictBoxes }, null, 2),
     });
   }
 
-  // 3. 检测已记住但未能恢复的悬浮窗（自动排除与已收纳项同 ID 或互为父子的重复历史指纹）
+  // 3. 运行跨扩展/脚本/主题深度冲突自检（原生按键遮挡、误隐藏、透明点击劫持层、样式互抢、第三方报错归因）
+  const envAudit = auditEnvironmentConflicts({
+    doc,
+    hostWin,
+    orbRect: computeLiveOrbRect(),
+    viewport: { vw, vh },
+    rootId: ROOT_ID,
+    hubOverlayId: HUB_OVERLAY_ID,
+    preHideStyleEl: dom.preHideStyleEl,
+    dockedItems,
+    isPickMode: Boolean(runtime.isPickMode),
+    pickSuppressUntil: Number(runtime.pickSuppressUntil || 0),
+    reparentTrippedSigs,
+    externalErrors: diagExternalErrors,
+    inventory,
+    helpers,
+  });
+  for (const envIssue of envAudit.issues) {
+    issues.push(envIssue);
+  }
+
+  // 4. 检测已记住但未能恢复的悬浮窗
   const missingSaved = [];
   for (const [sig, fp] of Object.entries(state.savedBalls || {})) {
     if (state.ignored.includes(sig) || isSavedBallCoveredByDocked(sig, fp)) continue;
@@ -458,6 +651,7 @@ export function runDiagnosticScan() {
       title: `有 ${missingSaved.length} 个以前收过的图标，这回没找到`,
       sig: missingSaved[0].sig,
       targetName: missingSaved.map((m) => m.label).slice(0, 3).join('、'),
+      ownerLabel: '历史记忆记录',
       reason: '这几个插件可能在这台设备上没开、已经卸载，或者更新后换了名字。',
       solution: '如果它还在屏幕外面飘着，点顶部「+」重新收一次就行；如果已经不用了，点「一键修复」清理掉旧记录。',
       fixAction: 'prune-missing-saved',
@@ -465,17 +659,18 @@ export function runDiagnosticScan() {
     });
   }
 
-  // 4. 汇总捕获到的运行时异常
+  // 5. 汇总玻璃收纳盒自身捕获到的运行时异常
   if (diagRuntimeErrors.length > 0) {
     const recent = diagRuntimeErrors.slice(-5).reverse();
     issues.push({
       severity: 'error',
       code: 'ERR_RUNTIME_EXCEPTION',
-      title: `刚才记下了 ${diagRuntimeErrors.length} 条运行小报错`,
+      title: `收纳盒记录到 ${diagRuntimeErrors.length} 条相关运行异常`,
       sig: '',
       targetName: recent[0].scope,
+      ownerLabel: '玻璃收纳盒或关联节点',
       reason: `最新一条提示：${recent[0].message}`,
-      solution: '点上面的「复制错误报告给开发者」，直接发给作者排查就行，不用自己折腾。',
+      solution: '点上面的「复制完整自检报告发给作者」，直接发给作者排查就行，不用自己折腾。',
       fixAction: null,
       snippet: recent.map((e) => `[${e.time}] (${e.code} @ ${e.scope}) ${e.message}${e.extra?.location ? ' @ ' + e.extra.location : ''}${e.stack ? '\n' + e.stack : ''}`).join('\n---\n'),
     });
@@ -495,19 +690,155 @@ export function runDiagnosticScan() {
       releasedCount: releasedElements.size,
       rememberOnlyMode: state.rememberOnlyMode !== false,
     },
+    inventorySummary: envAudit.inventorySummary,
+    pointProbe: runtime.lastPointProbeResult || null,
+    isolationTest: runtime.lastIsolationTest || null,
     issues,
     itemsSummary,
     runtimeErrors: diagRuntimeErrors.slice(-10),
+    externalErrors: diagExternalErrors.slice(-10),
   };
   runtime.lastDiagResult = result;
   syncDiagBadge();
   return result;
 }
 
+function relocateOrbToSafePosition() {
+  const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
+  const pos = getActiveOrbPosition();
+  const curOrb = computeLiveOrbRect();
+  const w = curOrb.width || 24;
+  const h = curOrb.height || 38;
+  const shape = state.appearance?.orbShape || 'squircle';
+  const margin = (shape === 'bar' || shape === 'bookmark') ? 0 : 10;
+  const leftPx = pos.side === 'left' ? (offsetLeft + margin) : (offsetLeft + Math.max(margin, vw - w - margin));
+
+  const avoidRects = [];
+  for (const ctrl of NATIVE_CRITICAL_CONTROLS) {
+    try {
+      const nodes = Array.from(doc.querySelectorAll(ctrl.selector)).slice(0, 3);
+      for (const n of nodes) {
+        const r = n.getBoundingClientRect?.();
+        if (r && r.width >= 8 && r.height >= 8) avoidRects.push(r);
+      }
+    } catch (_) {}
+  }
+
+  let topSafeMin = 14;
+  try {
+    const topBar = doc.getElementById('top-settings-holder') || doc.getElementById('top-bar');
+    const tr = topBar?.getBoundingClientRect?.();
+    if (tr && tr.bottom > 0) topSafeMin = Math.max(14, Math.round(tr.bottom - offsetTop + 8));
+  } catch (_) {}
+
+  const candidates = [0.48, 0.56, 0.40, 0.64, 0.34, 0.70, 0.28];
+  let chosen = 0.50;
+  for (const ratio of candidates) {
+    if (Math.abs(ratio - pos.topRatio) < 0.04) continue;
+    const topPx = offsetTop + Math.max(topSafeMin, Math.min(vh - h - 14, Math.round(ratio * vh)));
+    const testRect = { left: leftPx, right: leftPx + w, top: topPx, bottom: topPx + h };
+    const hit = avoidRects.some((ar) =>
+      Math.min(testRect.right, ar.right) - Math.max(testRect.left, ar.left) > 0 &&
+      Math.min(testRect.bottom, ar.bottom) - Math.max(testRect.top, ar.top) > 0
+    );
+    if (!hit) {
+      chosen = ratio;
+      break;
+    }
+  }
+
+  saveActiveOrbPosition(pos.side, chosen);
+  saveState();
+  positionOrbNow();
+  return true;
+}
+
+function whitelistAndRestoreNode(el, explicitSig = '') {
+  let changed = false;
+  if (explicitSig && dockedItems.has(explicitSig)) {
+    undockElement(explicitSig, true);
+    changed = true;
+  }
+  if (el && el.nodeType === 1) {
+    for (const [sig, item] of Array.from(dockedItems.entries())) {
+      if (item.el === el || item.el?.contains?.(el) || el.contains?.(item.el)) {
+        undockElement(sig, true);
+        changed = true;
+      }
+    }
+    unparkEl(el);
+    el.removeAttribute('data-st-dock-parked');
+    el.classList.remove('st-dock-parked');
+    const sig = getElementSignature(el);
+    if (sig && !state.ignored.includes(sig)) {
+      state.ignored.push(sig);
+      changed = true;
+    }
+    if (el.id && state.savedBalls) {
+      for (const [s, fp] of Object.entries(state.savedBalls)) {
+        if (fp?.elementId === el.id || s.includes(`#${el.id}`)) {
+          delete state.savedBalls[s];
+          if (!state.ignored.includes(s)) state.ignored.push(s);
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) {
+    saveState();
+    updatePreHideStyles();
+  }
+  return changed;
+}
+
 export function applyDiagnosticFix(issue) {
   if (!issue || !issue.fixAction) return false;
   const item = issue.sig ? dockedItems.get(issue.sig) : null;
   try {
+    if (issue.fixAction === 'relocate-orb-safe') {
+      const ok = relocateOrbToSafePosition();
+      if (ok && runtime.lastPointProbeResult?.fixAction === 'relocate-orb-safe') {
+        runtime.lastPointProbeResult.fixed = true;
+      }
+      return ok;
+    }
+    if (issue.fixAction === 'reset-pick-mode') {
+      cancelPickMode();
+      runtime.isPickMode = false;
+      runtime.pickSuppressUntil = 0;
+      if (runtime.lastPointProbeResult?.fixAction === 'reset-pick-mode') {
+        runtime.lastPointProbeResult.fixed = true;
+      }
+      return true;
+    }
+    if (issue.fixAction === 'unpark-and-whitelist-native') {
+      let fixedCount = 0;
+      const nodes = doc.querySelectorAll
+        ? Array.from(doc.querySelectorAll('#top-settings-holder .st-dock-parked, #top-settings-holder [data-st-dock-parked="1"], #top-bar .st-dock-parked, #top-bar [data-st-dock-parked="1"], #form_sheld .st-dock-parked, #form_sheld [data-st-dock-parked="1"], #send_form .st-dock-parked, #send_form [data-st-dock-parked="1"], .popup .st-dock-parked, .popup [data-st-dock-parked="1"], #dialogue_popup .st-dock-parked, #dialogue_popup [data-st-dock-parked="1"], #options .st-dock-parked, #extensionsMenu .st-dock-parked'))
+        : [];
+      for (const n of nodes) {
+        whitelistAndRestoreNode(n);
+        fixedCount++;
+      }
+      if (Array.isArray(issue.targetElementIds)) {
+        for (const id of issue.targetElementIds) {
+          const target = id ? doc.getElementById(id) : null;
+          if (target) {
+            whitelistAndRestoreNode(target);
+            fixedCount++;
+          }
+        }
+      }
+      saveState();
+      updatePreHideStyles();
+      return fixedCount > 0;
+    }
+    if (issue.fixAction === 'unpark-and-whitelist-target') {
+      const targetEl = issue.targetElementId ? doc.getElementById(issue.targetElementId) : null;
+      const ok = whitelistAndRestoreNode(targetEl, issue.targetSig || issue.sig || '');
+      if (ok && runtime.lastPointProbeResult) runtime.lastPointProbeResult.fixed = true;
+      return ok;
+    }
     if (issue.fixAction === 'switch-mirror' && item) {
       const switched = switchItemDockMode(item, 'mirror');
       if (!switched) return false;
@@ -522,6 +853,7 @@ export function applyDiagnosticFix(issue) {
     }
     if (issue.fixAction === 'release-item' && item) {
       undockElement(issue.sig, true);
+      reparentTrippedSigs.delete(issue.sig);
       return !dockedItems.has(issue.sig);
     }
     if (issue.fixAction === 'fix-reparent-clip' && item && item.el) {
@@ -563,10 +895,291 @@ export function applyDiagnosticFix(issue) {
   return false;
 }
 
+// ==================== 交互式排障工具 1：「指哪查哪」屏幕点击冲突探针 ====================
+
+function reopenDiagnosticSurface(returnTo) {
+  if (runtime.isCleanedUp) return;
+  if (returnTo === 'hub') {
+    openManagementCenter('diagnostics');
+  } else {
+    setPanelOpen(true);
+    switchSubView('diagnostics');
+  }
+}
+
+export function cancelPointConflictProbe() {
+  if (activeProbeDisposer) {
+    const fn = activeProbeDisposer;
+    activeProbeDisposer = null;
+    fn();
+  }
+}
+
+export function startPointConflictProbe({ returnTo = 'panel' } = {}) {
+  if (runtime.isCleanedUp) return;
+  cancelPointConflictProbe();
+  stopIsolationBypassTest();
+
+  runtime.isPointProbing = true;
+  if (returnTo === 'hub') {
+    closeManagementCenter();
+  } else {
+    setPanelOpen(false);
+  }
+
+  const banner = doc.createElement('div');
+  banner.className = 'st-diag-probe-banner';
+  banner.setAttribute('data-st-dock-ignore', 'true');
+  banner.style.cssText = [
+    'position:fixed !important',
+    'top:max(14px, env(safe-area-inset-top, 14px)) !important',
+    'left:50% !important',
+    'transform:translateX(-50%) !important',
+    'z-index:2147483640 !important',
+    'display:flex !important',
+    'align-items:center !important',
+    'gap:10px !important',
+    'max-width:min(92vw, 520px) !important',
+    'padding:9px 14px !important',
+    'border-radius:999px !important',
+    'background:rgba(20, 24, 34, 0.92) !important',
+    'color:#f8fafc !important',
+    'border:1px solid rgba(255,255,255,0.2) !important',
+    'box-shadow:0 12px 32px rgba(0,0,0,0.35) !important',
+    'font-size:12.5px !important',
+    'line-height:1.4 !important',
+    'pointer-events:none !important',
+  ].join(';');
+  banner.innerHTML = `
+    <span style="flex:1;min-width:0;">请直接点一下刚才「点不动 / 没反应」的按钮位置（不会误触发原操作）</span>
+    <button type="button" data-probe-cancel="1" style="pointer-events:auto !important;padding:4px 10px;border-radius:999px;border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.14);color:#fff;font-size:11.5px;cursor:pointer;white-space:nowrap;">取消</button>
+  `;
+  doc.body.appendChild(banner);
+
+  let absorbUntil = 0;
+  const onAbsorbFollowup = (ev) => {
+    if (Date.now() <= absorbUntil) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      ev.stopImmediatePropagation?.();
+    }
+  };
+
+  const cleanupListeners = () => {
+    runtime.isPointProbing = false;
+    hostWin.removeEventListener('pointerdown', onProbeDown, true);
+    doc.removeEventListener('keydown', onProbeKey, true);
+    if (banner.isConnected) banner.remove();
+  };
+
+  const detachFollowupAbsorberLater = () => {
+    setManagedTimeout(() => {
+      for (const evt of ['pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click']) {
+        hostWin.removeEventListener(evt, onAbsorbFollowup, true);
+      }
+    }, 260);
+  };
+
+  const onProbeKey = (ev) => {
+    if (ev?.key === 'Escape') {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      cancelPointConflictProbe();
+      reopenDiagnosticSurface(returnTo);
+    }
+  };
+
+  const onProbeDown = (ev) => {
+    if (ev.target?.closest?.('[data-probe-cancel]')) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      cancelPointConflictProbe();
+      reopenDiagnosticSurface(returnTo);
+      return;
+    }
+
+    const x = typeof ev.clientX === 'number' ? ev.clientX : 0;
+    const y = typeof ev.clientY === 'number' ? ev.clientY : 0;
+    absorbUntil = Date.now() + 240;
+    for (const evt of ['pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click']) {
+      hostWin.addEventListener(evt, onAbsorbFollowup, true);
+    }
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    ev.stopImmediatePropagation?.();
+
+    let elementsAtPoint = [];
+    try {
+      elementsAtPoint = typeof doc.elementsFromPoint === 'function' ? doc.elementsFromPoint(x, y) : [];
+    } catch (_) {}
+
+    const inventory = buildLiveEnvironmentInventory();
+    const probeRes = analyzePointHitStack({
+      x,
+      y,
+      elementsAtPoint,
+      hostWin,
+      dockedItems,
+      preHideCssText: String(dom.preHideStyleEl?.textContent || ''),
+      inventory,
+      externalErrors: diagExternalErrors,
+      helpers: getAttributionHelpers(),
+    });
+    runtime.lastPointProbeResult = {
+      ...probeRes,
+      probedAt: new Date().toISOString(),
+      fixed: false,
+    };
+
+    cancelPointConflictProbe();
+    detachFollowupAbsorberLater();
+    setManagedTimeout(() => {
+      reopenDiagnosticSurface(returnTo);
+    }, 30);
+  };
+
+  hostWin.addEventListener('pointerdown', onProbeDown, true);
+  doc.addEventListener('keydown', onProbeKey, true);
+
+  activeProbeDisposer = () => {
+    cleanupListeners();
+    for (const evt of ['pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click']) {
+      hostWin.removeEventListener(evt, onAbsorbFollowup, true);
+    }
+  };
+}
+
+// ==================== 交互式排障工具 2：「暂停收纳盒 8 秒」二分对比自测 ====================
+
+export function stopIsolationBypassTest(reopenTo = null) {
+  if (activeBypassDisposer) {
+    const fn = activeBypassDisposer;
+    activeBypassDisposer = null;
+    fn(reopenTo);
+  }
+}
+
+export function startIsolationBypassTest({ returnTo = 'panel', durationSec = 8 } = {}) {
+  if (runtime.isCleanedUp) return;
+  cancelPointConflictProbe();
+  stopIsolationBypassTest();
+
+  runtime.isIsolationTesting = true;
+  if (returnTo === 'hub') {
+    closeManagementCenter();
+  } else {
+    setPanelOpen(false);
+  }
+
+  // 临时挂起收纳盒：隐藏根容器、禁用预隐藏样式表、临时放开处于停泊态的原悬浮节点
+  const prevRootDisplay = dom.rootEl ? dom.rootEl.style.display : '';
+  if (dom.rootEl) dom.rootEl.style.display = 'none';
+  if (dom.preHideStyleEl) dom.preHideStyleEl.disabled = true;
+
+  const tempUnparked = new Set();
+  for (const item of dockedItems.values()) {
+    if (item?.dockMode !== 'reparent' && item?.el && item.el.isConnected && isElParked(item.el)) {
+      unparkEl(item.el);
+      tempUnparked.add(item);
+    }
+  }
+
+  let remain = Math.max(3, Math.min(20, Number(durationSec) || 8));
+  const banner = doc.createElement('div');
+  banner.className = 'st-diag-bypass-banner';
+  banner.setAttribute('data-st-dock-ignore', 'true');
+  banner.style.cssText = [
+    'position:fixed !important',
+    'top:max(14px, env(safe-area-inset-top, 14px)) !important',
+    'left:50% !important',
+    'transform:translateX(-50%) !important',
+    'z-index:2147483640 !important',
+    'display:flex !important',
+    'align-items:center !important',
+    'gap:10px !important',
+    'max-width:min(92vw, 520px) !important',
+    'padding:9px 14px !important',
+    'border-radius:999px !important',
+    'background:rgba(15, 23, 42, 0.94) !important',
+    'color:#f8fafc !important',
+    'border:1px solid rgba(110, 231, 183, 0.4) !important',
+    'box-shadow:0 12px 32px rgba(0,0,0,0.35) !important',
+    'font-size:12.5px !important',
+    'line-height:1.4 !important',
+    'pointer-events:auto !important',
+  ].join(';');
+
+  const updateBannerText = () => {
+    const labelSpan = banner.querySelector('[data-bypass-countdown]');
+    if (labelSpan) {
+      labelSpan.textContent = `收纳盒已临时完全暂停（剩余 ${remain}s）— 快去点一下刚才失灵的地方试试`;
+    }
+  };
+
+  banner.innerHTML = `
+    <span data-bypass-countdown="1" style="flex:1;min-width:0;"></span>
+    <button type="button" data-bypass-restore="1" style="padding:4px 10px;border-radius:999px;border:1px solid rgba(110,231,183,0.5);background:rgba(16,185,129,0.22);color:#ecfdf5;font-size:11.5px;cursor:pointer;white-space:nowrap;">立即恢复</button>
+  `;
+  updateBannerText();
+  doc.body.appendChild(banner);
+
+  let stopped = false;
+  const restoreAll = (reopenTarget) => {
+    if (stopped) return;
+    stopped = true;
+    runtime.isIsolationTesting = false;
+    if (banner.isConnected) banner.remove();
+    if (dom.preHideStyleEl) dom.preHideStyleEl.disabled = false;
+    for (const item of tempUnparked) {
+      if (item?.el && item.el.isConnected && !item.expandedOpen && item.dockMode !== 'reparent') {
+        parkEl(item.el);
+      }
+    }
+    tempUnparked.clear();
+    if (dom.rootEl) dom.rootEl.style.display = prevRootDisplay;
+
+    if (reopenTarget) {
+      runtime.lastIsolationTest = {
+        testedAt: new Date().toISOString(),
+        durationSec: Number(durationSec) || 8,
+        outcome: 'pending-feedback',
+      };
+      reopenDiagnosticSurface(reopenTarget);
+    }
+  };
+
+  banner.querySelector('[data-bypass-restore]')?.addEventListener('click', () => {
+    stopIsolationBypassTest(returnTo);
+  });
+
+  const tick = () => {
+    if (stopped || runtime.isCleanedUp) return;
+    remain -= 1;
+    if (remain <= 0) {
+      stopIsolationBypassTest(returnTo);
+      return;
+    }
+    updateBannerText();
+    setManagedTimeout(tick, 1000);
+  };
+  setManagedTimeout(tick, 1000);
+
+  activeBypassDisposer = (reopenTarget) => {
+    restoreAll(reopenTarget);
+  };
+}
+
+export function cleanupDiagnosticsTools() {
+  cancelPointConflictProbe();
+  stopIsolationBypassTest(null);
+}
+
+// ==================== 实时点击响应测试与报告导出 ====================
+
 export function snapshotVisibleOverlays() {
   const set = new Set();
   const checkAndAdd = (n) => {
-    if (!n || n.nodeType !== 1 || n.id === ROOT_ID) return;
+    if (!n || n.nodeType !== 1 || n.id === ROOT_ID || n.id === HUB_OVERLAY_ID) return;
     try {
       const cs = hostWin.getComputedStyle(n);
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return;
@@ -577,7 +1190,7 @@ export function snapshotVisibleOverlays() {
   try {
     const nodes = doc.querySelectorAll('body > *, #movingDivs > *, [role="dialog"], [aria-modal="true"]');
     for (const n of nodes) {
-      if (!n || n.id === ROOT_ID) continue;
+      if (!n || n.id === ROOT_ID || n.id === HUB_OVERLAY_ID) continue;
       checkAndAdd(n);
       if (n.shadowRoot) {
         const srNodes = n.shadowRoot.querySelectorAll(':scope > *, [role="dialog"], [aria-modal="true"], [class*="panel" i], [class*="modal" i], [class*="drawer" i], [class*="popup" i]');
@@ -640,44 +1253,71 @@ export function testDockedItemTrigger(sig, onDone) {
 
 export function buildDiagnosticReportText(res) {
   const r = res || runDiagnosticScan();
-  const sevLabel = (sev) => (sev === 'error' ? '需要处理' : (sev === 'warn' ? '小注意' : '小提醒'));
+  const sevLabel = (sev) => (sev === 'error' ? '需要处理' : (sev === 'warn' ? '冲突提醒' : '环境信息'));
   const devLabel = r.env.deviceProfile === 'mobile' ? '手机' : (r.env.deviceProfile === 'tablet' ? '平板' : '电脑');
+  const inv = r.inventorySummary || {};
   const lines = [
-    `### 玻璃收纳盒体检报告 (v${r.version})`,
-    `- 体检时间：${r.scannedAt}`,
-    `- 当前设备：${devLabel}（屏幕 ${r.env.viewport}，${r.env.isTouch ? '触屏' : '键鼠'}）｜盒里收了 ${r.env.dockedCount} 个图标（共记住 ${r.env.rememberedCount} 个）`,
+    `### 玻璃收纳盒冲突自检报告 (v${r.version})`,
+    `- 自检时间：${r.scannedAt}`,
+    `- 当前设备：${devLabel}（屏幕 ${r.env.viewport}，${r.env.isTouch ? '触屏' : '键鼠'}）｜盒内收纳 ${r.env.dockedCount} 项（已记住 ${r.env.rememberedCount} 项）`,
+    `- 环境概览：已识别酒馆扩展 ${inv.extensionsTotal ?? 0} 个｜酒馆助手脚本 ${inv.tavernScriptsTotal ?? 0} 个｜其他脚本自身报错 ${inv.thirdPartyErrorCount ?? 0} 条`,
     '',
-    `#### 一、体检结论（共 ${r.issues.length} 条）`,
+    `#### 一、自动冲突自检结论（共 ${r.issues.length} 条）`,
   ];
   if (r.issues.length === 0) {
-    lines.push('- 太棒啦！盒里所有小图标都很健康，没有发现冲突。如果还有哪个点不开，点一下它的「测试点击」或换一种模式试试就行。');
+    lines.push('- 未检测到收纳盒冲突、热区遮挡或节点误隐藏。');
   } else {
     r.issues.forEach((it, idx) => {
-      lines.push(`${idx + 1}. **【${sevLabel(it.severity)}】** ${it.title}`);
-      lines.push(`   - 怎么回事：${it.reason}`);
-      lines.push(`   - 怎么办：${it.solution}`);
+      const ownerTag = it.ownerLabel ? `［归属：${it.ownerLabel}］` : '';
+      lines.push(`${idx + 1}. **【${sevLabel(it.severity)}】** ${it.title} ${ownerTag}`);
+      lines.push(`   - 原因：${it.reason}`);
+      lines.push(`   - 处理：${it.solution}`);
     });
   }
-  lines.push('', '#### 二、错误代码与节点快照（请完整复制提交给开发者）', '```json');
+
+  if (r.pointProbe) {
+    lines.push(
+      '',
+      `#### 二、「指哪查哪」点击位置探测结果（坐标 ${r.pointProbe.x}, ${r.pointProbe.y}）`,
+      `- 结论：${r.pointProbe.verdictTitle}`,
+      `- 归属方：${r.pointProbe.culpritLabel}`,
+      `- 详情：${r.pointProbe.verdictReason}`
+    );
+  }
+
+  if (r.isolationTest && r.isolationTest.outcome && r.isolationTest.outcome !== 'pending-feedback') {
+    const isoVerdict = r.isolationTest.outcome === 'still-broken'
+      ? '暂停收纳盒期间问题依然存在（已排除玻璃收纳盒冲突，系酒馆或其他扩展/脚本问题）'
+      : '暂停收纳盒期间恢复正常（与收纳盒热区或收纳项存在交互重叠）';
+    lines.push('', '#### 三、8 秒暂停隔离对比测试', `- 用户实测结果：${isoVerdict}`);
+  }
+
+  lines.push('', '#### 四、脱敏环境与节点技术快照（提交给开发者排查用）', '```json');
   const payload = {
     version: r.version,
     env: r.env,
+    inventory: inv,
+    pointProbe: r.pointProbe || null,
+    isolationTest: r.isolationTest || null,
     issues: r.issues.map((it) => ({
       severity: it.severity,
       code: it.code,
       sig: it.sig,
+      ownerLabel: it.ownerLabel || '',
       title: it.title,
       snippet: it.snippet,
     })),
     dockedItems: r.itemsSummary.map((it) => ({
       sig: it.sig,
       label: it.label,
+      ownerLabel: it.ownerLabel || '',
       dockMode: it.dockMode,
       userMode: it.userMode,
       lastTriggerTrace: it.lastTriggerTrace,
       snapshot: it.snapshot,
     })),
-    runtimeErrors: r.runtimeErrors,
+    dockRuntimeErrors: r.runtimeErrors,
+    thirdPartyRuntimeErrors: r.externalErrors || [],
   };
   lines.push(JSON.stringify(sanitizeForExport(payload), null, 2));
   lines.push('```');
@@ -709,60 +1349,131 @@ export function fallbackCopy(text) {
 
 let diagRenderSeq = 0;
 
-export function renderDiagnosticsPanel() {
-  if (!dom.diagViewEl) return;
+/**
+ * 支持双容器挂载：
+ *  - 默认挂载于小窗 `dom.diagViewEl` (`options.inHub = false`)
+ *  - 统一管理中心「诊断中心」页原地内嵌挂载 (`options.inHub = true`)，无需跳回小窗
+ */
+export function renderDiagnosticsPanel(targetEl = dom.diagViewEl, options = {}) {
+  const container = targetEl || dom.diagViewEl;
+  if (!container) return;
+  const inHub = Boolean(options && options.inHub);
   const seq = ++diagRenderSeq;
-  dom.diagViewEl.innerHTML = `
+  container.innerHTML = `
     <div class="st-diag-wrap">
       <div class="st-diag-summary">
-        <span>正在扫描已收纳悬浮窗与样式冲突...</span>
+        <span>正在自检扩展脚本冲突、按键遮挡与节点状态...</span>
       </div>
     </div>
   `;
   setManagedTimeout(() => {
-    if (!runtime.isDiagOpen || seq !== diagRenderSeq || !dom.diagViewEl) return;
-    renderDiagnosticsPanelContent();
+    if ((!inHub && !runtime.isDiagOpen) || seq !== diagRenderSeq || !container.isConnected) return;
+    renderDiagnosticsPanelContent(container, options);
   }, 16);
 }
 
-export function renderDiagnosticsPanelContent() {
-  if (!dom.diagViewEl) return;
+export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options = {}) {
+  const container = targetEl || dom.diagViewEl;
+  if (!container) return;
+  const inHub = Boolean(options && options.inHub);
+  const returnTo = inHub ? 'hub' : 'panel';
+  const rerender = () => renderDiagnosticsPanelContent(container, options);
+
   const res = runDiagnosticScan();
   const errCount = res.issues.filter((i) => i.severity === 'error').length;
   const warnCount = res.issues.filter((i) => i.severity === 'warn').length;
   const fixableIssues = res.issues.filter((i) => Boolean(i.fixAction));
+  const inv = res.inventorySummary || {};
+  const probe = runtime.lastPointProbeResult;
+  const iso = runtime.lastIsolationTest;
 
-  dom.diagViewEl.innerHTML = `
+  const probeCardHtml = probe ? `
+    <div class="st-diag-card ${probe.isDockFault ? 'is-error' : 'is-info'}" data-diag-probe-card="1">
+      <div class="st-diag-card-head">
+        <span>指哪查哪结果：${escapeHtml(probe.verdictTitle)}</span>
+        <button type="button" class="st-chip-btn" data-diag-action="dismiss-probe" style="padding:2px 7px;font-size:10.5px;">关闭</button>
+      </div>
+      <div><strong>点击坐标与归属：</strong>(${probe.x}, ${probe.y}) · 命中归属 <strong>${escapeHtml(probe.culpritLabel)}</strong></div>
+      <div><strong>怎么回事：</strong>${escapeHtml(probe.verdictReason)}</div>
+      <div class="st-diag-card-sol"><strong>怎么办：</strong>${escapeHtml(probe.verdictSolution)}</div>
+      ${probe.fixAction && !probe.fixed ? `
+        <div>
+          <button type="button" class="st-dock-primary-btn" data-diag-action="fix-probe" style="padding:5px 11px;font-size:11.5px;">
+            ${probe.fixAction === 'relocate-orb-safe' ? '一键移开悬浮球避让' : (probe.fixAction === 'unpark-and-whitelist-target' ? '一键移出并永久放行' : '一键复位修复')}
+          </button>
+        </div>
+      ` : (probe.fixed ? '<div class="st-diag-muted">已执行一键修复，现在可以去点那个按钮试试了。</div>' : '')}
+    </div>
+  ` : '';
+
+  const isoCardHtml = iso ? `
+    <div class="st-diag-card ${iso.outcome === 'fixed-when-paused' ? 'is-warn' : 'is-info'}">
+      <div class="st-diag-card-head">
+        <span>8 秒暂停对比自测</span>
+        <button type="button" class="st-chip-btn" data-diag-action="dismiss-iso" style="padding:2px 7px;font-size:10.5px;">关闭</button>
+      </div>
+      ${iso.outcome === 'pending-feedback' ? `
+        <div>刚才收纳盒已完全暂停隐藏了 ${iso.durationSec || 8} 秒。<strong>请问暂停期间，之前失灵/冲突的问题还在吗？</strong></div>
+        <div class="st-diag-actions-row" style="margin-top:4px;">
+          <button type="button" class="st-chip-btn" data-diag-iso-ans="still-broken">暂停时还是有问题（说明不是盒子引起的）</button>
+          <button type="button" class="st-chip-btn is-active" data-diag-iso-ans="fixed-when-paused">暂停时恢复正常了（说明与盒子重叠）</button>
+        </div>
+      ` : (iso.outcome === 'still-broken' ? `
+        <div><strong>自测结论：已 100% 排除玻璃收纳盒干扰！</strong></div>
+        <div class="st-diag-card-sol">在收纳盒完全暂停隐藏期间问题依然存在，说明根因在其他第三方扩展、酒馆助手脚本或美化主题。你可以点上方「指哪查哪」直接揪出挡路脚本，或查看下方的外部脚本报错清单。</div>
+      ` : `
+        <div><strong>自测结论：确认与收纳盒存在位置或收纳项重叠。</strong></div>
+        <div class="st-diag-card-sol">请点上方「指哪查哪」点一下那个按键，盒子会自动帮你把悬浮球挪开或把误收项加入永久放行白名单。</div>
+      `)}
+    </div>
+  ` : '';
+
+  const extNamesText = (inv.enabledExtensions || []).map((e) => e.title).join('、') || '未检测到第三方扩展';
+  const scriptNamesText = (inv.enabledTavernScripts || []).map((s) => s.name).join('、') || '未检测到酒馆助手脚本';
+
+  container.innerHTML = `
     <div class="st-diag-wrap">
       <div class="st-diag-summary">
         <div class="st-diag-summary-stats">
           ${errCount > 0 ? `<span class="st-diag-pill is-error">需处理 ${errCount}</span>` : ''}
-          ${warnCount > 0 ? `<span class="st-diag-pill is-warn">小注意 ${warnCount}</span>` : ''}
-          ${errCount === 0 && warnCount === 0 ? `<span class="st-diag-pill is-ok">一切正常</span>` : ''}
-          <span class="st-diag-muted">共检查 ${res.env.dockedCount} 个图标</span>
+          ${warnCount > 0 ? `<span class="st-diag-pill is-warn">冲突提醒 ${warnCount}</span>` : ''}
+          ${errCount === 0 && warnCount === 0 ? `<span class="st-diag-pill is-ok">自检无冲突</span>` : ''}
+          <span class="st-diag-muted">已检 ${res.env.dockedCount} 个收纳项 · ${inv.extensionsTotal ?? 0} 个扩展 · ${inv.tavernScriptsTotal ?? 0} 个脚本</span>
         </div>
-        <button type="button" class="st-dock-ghost-btn" data-diag-action="rescan" style="padding:4px 9px;font-size:11px;">重新体检</button>
-      </div>
-
-      <div class="st-diag-actions-row">
-        ${fixableIssues.length > 0 ? `<button type="button" class="st-dock-primary-btn" data-diag-action="fix-all" style="flex:1;">一键帮我修好 (${fixableIssues.length})</button>` : ''}
-        <button type="button" class="st-dock-ghost-btn" data-diag-action="copy-report" style="flex:1;">复制体检报告给作者</button>
+        <button type="button" class="st-dock-ghost-btn" data-diag-action="rescan" style="padding:4px 9px;font-size:11px;">重新自检</button>
       </div>
 
       <div class="st-dock-field">
-        <span class="st-dock-field-label">体检结果</span>
+        <span class="st-dock-field-label">自助冲突定位工具（不用看代码，点一下就知道是谁冲突）</span>
+        <div class="st-diag-actions-row">
+          <button type="button" class="st-dock-primary-btn" data-diag-action="point-probe" style="flex:1;">指哪查哪（点一下失灵按键）</button>
+          <button type="button" class="st-dock-ghost-btn" data-diag-action="isolation-test" style="flex:1;">暂停盒子 8 秒对比验真凶</button>
+        </div>
+      </div>
+
+      ${probeCardHtml}
+      ${isoCardHtml}
+
+      <div class="st-diag-actions-row">
+        ${fixableIssues.length > 0 ? `<button type="button" class="st-dock-primary-btn" data-diag-action="fix-all" style="flex:1;">一键自动修好可修项 (${fixableIssues.length})</button>` : ''}
+        <button type="button" class="st-dock-ghost-btn" data-diag-action="copy-report" style="flex:1;">复制完整自检报告发给作者</button>
+      </div>
+
+      <div class="st-dock-field">
+        <span class="st-dock-field-label">自动冲突与报错自检结论</span>
         <div class="st-diag-issue-list">
           ${res.issues.length === 0 ? `
             <div class="st-diag-card is-info">
-              <div class="st-diag-card-head"><span>太棒啦！所有小图标都很健康</span></div>
-              <div>如果还有哪个图标收进盒子后点不开，点下面对应项的「测试点击」，盒子会自动帮你查清楚原因。</div>
+              <div class="st-diag-card-head"><span>自检通过：未发现收纳盒冲突或按键误隐藏</span></div>
+              <div>已自动排查酒馆顶栏/预设/发送等原生按钮遮挡、透明浮层劫持、双开冲突与外部脚本报错。如果屏幕某处仍点不动，直接点上方「指哪查哪」去点一下那个位置即可定位真凶。</div>
             </div>
           ` : res.issues.map((it, idx) => `
             <div class="st-diag-card is-${it.severity}">
               <div class="st-diag-card-head">
                 <span>${escapeHtml(it.title)}</span>
-                <span class="st-diag-code-badge">${escapeHtml(it.severity === 'error' ? '需处理' : (it.severity === 'warn' ? '小注意' : '小提醒'))}</span>
+                <span class="st-diag-code-badge">${escapeHtml(it.severity === 'error' ? '需处理' : (it.severity === 'warn' ? '冲突提醒' : '环境识别'))}</span>
               </div>
+              ${it.ownerLabel ? `<div class="st-diag-muted" style="font-size:11px;">定位归属：<strong>${escapeHtml(it.ownerLabel)}</strong></div>` : ''}
               <div><strong>怎么回事：</strong>${escapeHtml(it.reason)}</div>
               <div class="st-diag-card-sol"><strong>怎么办：</strong>${escapeHtml(it.solution)}</div>
               ${it.snippet ? `<pre class="st-diag-snippet">${escapeHtml(it.snippet)}</pre>` : ''}
@@ -774,13 +1485,13 @@ export function renderDiagnosticsPanelContent() {
 
       ${res.itemsSummary.length > 0 ? `
         <div class="st-dock-field">
-          <span class="st-dock-field-label">单项实时点击测试（排查「点不动/无响应」）</span>
+          <span class="st-dock-field-label">盒内单项实时点击测试（排查「收进盒后点不开」）</span>
           <div class="st-diag-test-list">
             ${res.itemsSummary.map((it) => `
               <div class="st-diag-test-row">
-                <div class="st-diag-test-meta" title="${escapeAttr(it.sig)}">
+                <div class="st-diag-test-meta" title="${escapeAttr(`${it.label} (${it.ownerLabel || it.sig})`)}">
                   <strong>${escapeHtml(it.label)}</strong>
-                  <span class="st-diag-muted"> · ${it.dockMode === 'reparent' ? '原生直移' : '镜像代理'}</span>
+                  <span class="st-diag-muted"> · ${it.dockMode === 'reparent' ? '原生直移' : '镜像代理'}${it.ownerLabel ? ` · ${escapeHtml(it.ownerLabel)}` : ''}</span>
                   ${it.lastTriggerTrace?.liveTestNoResponse ? '<span style="color:#ef4444;font-weight:600;"> · 未响应</span>' : ''}
                 </div>
                 <button type="button" class="st-chip-btn" data-diag-test-sig="${escapeAttr(it.sig)}">测试点击</button>
@@ -793,15 +1504,28 @@ export function renderDiagnosticsPanelContent() {
 
       <div class="st-dock-field">
         <div class="st-dock-field-row">
-          <span class="st-dock-field-label">开发者排查代码（提交 Issue 用）</span>
+          <span class="st-dock-field-label">当前酒馆已启用扩展与脚本环境清单</span>
+          <button type="button" class="st-chip-btn" data-diag-action="toggle-env">展开核对</button>
+        </div>
+        <div class="st-diag-card is-info" data-diag-env-box style="display:none;margin-top:6px;">
+          <div><strong>已启用酒馆扩展 (${(inv.enabledExtensions || []).length})：</strong>${escapeHtml(extNamesText)}</div>
+          <div><strong>已启用酒馆助手脚本 (${(inv.enabledTavernScripts || []).length})：</strong>${escapeHtml(scriptNamesText)}</div>
+          <div><strong>美化/主题样式：</strong>${escapeHtml((inv.customThemes || []).join('、') || '默认样式')}</div>
+          <div><strong>其他脚本自身报错数：</strong>${inv.thirdPartyErrorCount ?? 0} 条（收纳盒自身报错：${res.runtimeErrors.length} 条）</div>
+        </div>
+      </div>
+
+      <div class="st-dock-field">
+        <div class="st-dock-field-row">
+          <span class="st-dock-field-label">开发者排查代码（已自动脱敏密钥与隐私路径）</span>
           <button type="button" class="st-chip-btn" data-diag-action="toggle-report">展开查看</button>
         </div>
         <textarea class="st-diag-report-box" readonly data-diag-report-box style="display:none;"></textarea>
       </div>
 
       <div class="st-dock-field-row">
-        <button type="button" class="st-dock-ghost-btn" data-diag-action="clear-errors">清空错误日志</button>
-        <button type="button" class="st-dock-primary-btn" data-diag-action="back">返回收纳盒</button>
+        <button type="button" class="st-dock-ghost-btn" data-diag-action="clear-errors">清空报错与探测记录</button>
+        ${!inHub ? `<button type="button" class="st-dock-primary-btn" data-diag-action="back">返回收纳盒</button>` : ''}
       </div>
     </div>
   `;
@@ -812,32 +1536,77 @@ export function renderDiagnosticsPanelContent() {
     return cachedReport;
   };
 
-  dom.diagViewEl.querySelector('[data-diag-action="rescan"]')?.addEventListener('click', () => {
-    renderDiagnosticsPanel();
+  container.querySelector('[data-diag-action="rescan"]')?.addEventListener('click', () => {
+    renderDiagnosticsPanel(container, options);
   });
-  dom.diagViewEl.querySelector('[data-diag-action="back"]')?.addEventListener('click', () => {
+  container.querySelector('[data-diag-action="point-probe"]')?.addEventListener('click', () => {
+    startPointConflictProbe({ returnTo });
+  });
+  container.querySelector('[data-diag-action="isolation-test"]')?.addEventListener('click', () => {
+    startIsolationBypassTest({ returnTo, durationSec: 8 });
+  });
+  container.querySelector('[data-diag-action="dismiss-probe"]')?.addEventListener('click', () => {
+    runtime.lastPointProbeResult = null;
+    rerender();
+  });
+  container.querySelector('[data-diag-action="fix-probe"]')?.addEventListener('click', () => {
+    if (runtime.lastPointProbeResult) {
+      applyDiagnosticFix({
+        code: runtime.lastPointProbeResult.verdictCode,
+        fixAction: runtime.lastPointProbeResult.fixAction,
+        targetSig: runtime.lastPointProbeResult.targetSig || '',
+        targetElementId: runtime.lastPointProbeResult.targetElementId || '',
+      });
+      rerender();
+    }
+  });
+  container.querySelector('[data-diag-action="dismiss-iso"]')?.addEventListener('click', () => {
+    runtime.lastIsolationTest = null;
+    rerender();
+  });
+  container.querySelectorAll('[data-diag-iso-ans]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ans = btn.getAttribute('data-diag-iso-ans');
+      if (runtime.lastIsolationTest && ans) {
+        runtime.lastIsolationTest.outcome = ans;
+        rerender();
+      }
+    });
+  });
+  container.querySelector('[data-diag-action="back"]')?.addEventListener('click', () => {
     switchSubView(null);
   });
-  dom.diagViewEl.querySelector('[data-diag-action="clear-errors"]')?.addEventListener('click', () => {
+  container.querySelector('[data-diag-action="clear-errors"]')?.addEventListener('click', () => {
     diagRuntimeErrors.length = 0;
+    diagExternalErrors.length = 0;
+    runtime.lastPointProbeResult = null;
+    runtime.lastIsolationTest = null;
     for (const item of dockedItems.values()) {
       if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
     }
-    renderDiagnosticsPanel();
+    renderDiagnosticsPanel(container, options);
   });
-  dom.diagViewEl.querySelector('[data-diag-action="fix-all"]')?.addEventListener('click', (e) => {
+  container.querySelector('[data-diag-action="fix-all"]')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
     if (btn) { btn.disabled = true; btn.textContent = '正在修复...'; }
     setManagedTimeout(() => {
       for (const issue of fixableIssues) {
         applyDiagnosticFix(issue);
       }
-      renderDiagnosticsPanel();
+      renderDiagnosticsPanel(container, options);
     }, 16);
   });
-  dom.diagViewEl.querySelector('[data-diag-action="toggle-report"]')?.addEventListener('click', (e) => {
+  container.querySelector('[data-diag-action="toggle-env"]')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
-    const box = dom.diagViewEl.querySelector('[data-diag-report-box]');
+    const box = container.querySelector('[data-diag-env-box]');
+    if (!box) return;
+    const isShown = box.style.display !== 'none';
+    box.style.display = isShown ? 'none' : 'flex';
+    if (btn) btn.textContent = isShown ? '展开核对' : '收起清单';
+  });
+  container.querySelector('[data-diag-action="toggle-report"]')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const box = container.querySelector('[data-diag-report-box]');
     if (!box) return;
     const isShown = box.style.display !== 'none';
     if (isShown) {
@@ -849,16 +1618,16 @@ export function renderDiagnosticsPanelContent() {
       if (btn) btn.textContent = '收起代码';
     }
   });
-  dom.diagViewEl.querySelector('[data-diag-action="copy-report"]')?.addEventListener('click', async (e) => {
+  container.querySelector('[data-diag-action="copy-report"]')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const ok = await copyTextToClipboard(getReport());
     if (btn) {
       const orig = btn.textContent;
-      btn.textContent = ok ? '已复制诊断报告 ✓' : '复制失败，请点「展开查看」手动复制';
+      btn.textContent = ok ? '已复制完整自检报告 ✓' : '复制失败，请点「展开查看」手动复制';
       setManagedTimeout(() => { if (btn.isConnected) btn.textContent = orig; }, 2200);
     }
   });
-  dom.diagViewEl.querySelectorAll('[data-diag-fix-idx]').forEach((btn) => {
+  container.querySelectorAll('[data-diag-fix-idx]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.diagFixIdx);
       const issue = res.issues[idx];
@@ -867,22 +1636,22 @@ export function renderDiagnosticsPanelContent() {
         btn.textContent = '修复中...';
         setManagedTimeout(() => {
           applyDiagnosticFix(issue);
-          renderDiagnosticsPanel();
+          renderDiagnosticsPanel(container, options);
         }, 16);
       }
     });
   });
-  dom.diagViewEl.querySelectorAll('[data-diag-test-sig]').forEach((btn) => {
+  container.querySelectorAll('[data-diag-test-sig]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const sig = btn.dataset.diagTestSig;
       btn.disabled = true;
       btn.textContent = '测试中...';
       testDockedItemTrigger(sig, () => {
-        if (runtime.isDiagOpen) renderDiagnosticsPanel();
+        if (inHub || runtime.isDiagOpen) renderDiagnosticsPanel(container, options);
       });
     });
   });
-  dom.diagViewEl.querySelectorAll('[data-diag-toggle-sig]').forEach((btn) => {
+  container.querySelectorAll('[data-diag-toggle-sig]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const sig = btn.dataset.diagToggleSig;
       const item = dockedItems.get(sig);
@@ -891,10 +1660,9 @@ export function renderDiagnosticsPanelContent() {
         setManagedTimeout(() => {
           switchItemDockMode(item, item.dockMode === 'reparent' ? 'mirror' : 'reparent');
           if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
-          renderDiagnosticsPanel();
+          renderDiagnosticsPanel(container, options);
         }, 16);
       }
     });
   });
 }
-

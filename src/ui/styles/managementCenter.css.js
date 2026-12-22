@@ -45,6 +45,7 @@ export const MANAGEMENT_CENTER_CSS = `
   --hub-muted: #5c6370;
   --hub-accent: #8b5e3c;
   --hub-radius: 20px;
+  --dock-ink-rgb: 31, 35, 41;
   --dock-text: var(--hub-text);
   --dock-text-muted: var(--hub-muted);
   --dock-border: var(--hub-border);
@@ -52,6 +53,7 @@ export const MANAGEMENT_CENTER_CSS = `
   --dock-tile-bg: var(--hub-card-bg);
   --dock-tile-hover: var(--hub-panel);
   --dock-accent: var(--hub-accent);
+  --dock-accent-soft: color-mix(in srgb, var(--hub-accent) 14%, transparent);
   width: min(1080px, 100%);
   height: min(760px, 100%);
   max-width: 100%;
@@ -79,7 +81,11 @@ export const MANAGEMENT_CENTER_CSS = `
   --hub-text: #eef1f6;
   --hub-muted: #a6b0c3;
   --hub-accent: #9db4ff;
+  --dock-ink-rgb: 238, 241, 246;
 }
+.st-hub-shell[data-theme="dark"] .st-diag-pill.is-error { color: #fca5a5; }
+.st-hub-shell[data-theme="dark"] .st-diag-pill.is-warn { color: #fcd34d; }
+.st-hub-shell[data-theme="dark"] .st-diag-pill.is-ok { color: #6ee7b7; }
 .st-hub-shell button {
   appearance: none;
   -webkit-appearance: none;
@@ -306,11 +312,12 @@ export const MANAGEMENT_CENTER_CSS = `
   color: #fff;
   border-color: transparent;
 }
-.st-hub-settings-wrap {
+.st-hub-settings-wrap,
+.st-hub-diagnostics-wrap {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-width: 680px;
+  max-width: 720px;
 }
 .st-hub-settings-bar {
   display: flex;
@@ -323,7 +330,8 @@ export const MANAGEMENT_CENTER_CSS = `
   border: 1px solid var(--hub-border);
   background: var(--hub-card-bg);
 }
-.st-hub-appearance-host {
+.st-hub-appearance-host,
+.st-hub-diagnostics-host {
   display: flex;
   flex-direction: column;
   gap: 13px;

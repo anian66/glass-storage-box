@@ -20,7 +20,18 @@ import { backupService } from '../core/backupService.js';
 import { lifecycle } from '../core/lifecycle.js';
 import { DiagnosticsCenter } from '../diagnostics/diagnosticsCenter.js';
 import { resolveHostContext } from '../adapters/baseAdapter.js';
-import { hostWin, doc, state, runtime, dom, dockedItems, diagRuntimeErrors, saveState, getEffectiveMode } from '../../modules/state.js';
+import {
+  hostWin,
+  doc,
+  state,
+  runtime,
+  dom,
+  dockedItems,
+  diagRuntimeErrors,
+  diagExternalErrors,
+  saveState,
+  getEffectiveMode,
+} from '../../modules/state.js';
 import { ManagementCenterUI } from '../ui/managementCenter.js';
 import {
   dockElement,
@@ -35,13 +46,19 @@ import {
   updateCounts,
   updateReleasedBar,
   setPanelOpen,
+  setPickMode,
   renderAppearancePanel,
   renderItemEditor,
   switchSubView,
   applyFolderFilter,
+  positionOrb,
   schedulePositionOrb,
 } from '../../modules/ui.js';
-import { recordDiagError } from '../../modules/diagnostics.js';
+import {
+  recordDiagError,
+  renderDiagnosticsPanel,
+  getEnvironmentAuditOptionsSnapshot,
+} from '../../modules/diagnostics.js';
 
 let wiredDisposer = null;
 let managementCenter = null;
@@ -89,6 +106,8 @@ export function wireDockServices() {
     backupService,
     getDockedItems: () => dockedItems,
     getRuntimeErrors: () => diagRuntimeErrors,
+    getExternalErrors: () => diagExternalErrors,
+    getEnvironmentAuditOptions: getEnvironmentAuditOptionsSnapshot,
   });
   managementCenter = new ManagementCenterUI({
     doc,
@@ -100,6 +119,9 @@ export function wireDockServices() {
     getAccentColor: () => state.appearance?.accentHex || '',
     mountAppearanceSettings: (hostEl, { refreshTheme } = {}) => {
       renderAppearancePanel(hostEl, { inHub: true, onAppearanceChanged: refreshTheme });
+    },
+    mountDiagnosticsPanel: (hostEl) => {
+      renderDiagnosticsPanel(hostEl, { inHub: true });
     },
     onOpenLegacyDiagnostics: () => {
       setPanelOpen(true);
@@ -129,9 +151,11 @@ export function wireDockServices() {
     'ui:updateCounts': updateCounts,
     'ui:updateReleasedBar': updateReleasedBar,
     'ui:setPanelOpen': setPanelOpen,
+    'ui:cancelPickMode': () => setPickMode(false),
     'ui:renderItemEditor': renderItemEditor,
     'ui:switchSubView': switchSubView,
     'ui:applyFolderFilter': applyFolderFilter,
+    'ui:positionOrb': positionOrb,
     'ui:schedulePositionOrb': schedulePositionOrb,
 
     // DockEngine -> Diagnostics

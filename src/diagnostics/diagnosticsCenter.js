@@ -1,5 +1,5 @@
 /**
- * src/diagnostics/diagnosticsCenter.js — P6 统一诊断与恢复检查中心
+ * src/diagnostics/diagnosticsCenter.js — P6 统一诊断与跨扩展冲突自检中心
  *
  * 覆盖：
  *  1. 扩展扫描诊断
@@ -7,7 +7,7 @@
  *  3. DOM 接管冲突检测
  *  4. 接管状态与恢复状态检查
  *  5. 监听器和观察器清理检查
- *  6. 错误日志与动作失败审计
+ *  6. 错误日志、第三方脚本报错归因与跨扩展冲突自检
  */
 import { OBJECT_TYPES } from '../core/models.js';
 import { lifecycle as defaultLifecycle } from '../core/lifecycle.js';
@@ -16,6 +16,7 @@ import { backupService as defaultBackupService } from '../core/backupService.js'
 import { resourceService as defaultResourceService } from '../services/resourceService.js';
 import { extensionService as defaultExtensionService } from '../services/extensionService.js';
 import { actionService as defaultActionService } from '../services/actionService.js';
+import { auditEnvironmentConflicts } from './conflictSelfCheck.js';
 
 export class DiagnosticsCenter {
   constructor({
@@ -27,6 +28,8 @@ export class DiagnosticsCenter {
     backupService = defaultBackupService,
     getDockedItems = () => new Map(),
     getRuntimeErrors = () => [],
+    getExternalErrors = () => [],
+    getEnvironmentAuditOptions = null,
   } = {}) {
     this._lifecycle = lifecycle;
     this._registry = registry;
@@ -36,6 +39,8 @@ export class DiagnosticsCenter {
     this._backupService = backupService;
     this._getDockedItems = getDockedItems;
     this._getRuntimeErrors = getRuntimeErrors;
+    this._getExternalErrors = getExternalErrors;
+    this._getEnvironmentAuditOptions = getEnvironmentAuditOptions;
   }
 
   runFullDiagnostics() {
@@ -75,9 +80,26 @@ export class DiagnosticsCenter {
 
     const actionErrors = this._actionService.getActionLog(50).filter((a) => !a.ok);
     const runtimeErrors = Array.isArray(this._getRuntimeErrors()) ? this._getRuntimeErrors() : [];
+    const externalErrors = Array.isArray(this._getExternalErrors()) ? this._getExternalErrors() : [];
+
+    let selfCheck = { issues: [], inventorySummary: null };
+    if (typeof this._getEnvironmentAuditOptions === 'function') {
+      try {
+        const opts = this._getEnvironmentAuditOptions();
+        if (opts) {
+          selfCheck = auditEnvironmentConflicts({
+            ...opts,
+            dockedItems: dockedMap,
+            externalErrors,
+          });
+        }
+      } catch (_) {}
+    }
+
+    const hasSelfCheckErrors = selfCheck.issues.some((i) => i.severity === 'error' || i.severity === 'warn');
 
     const severity =
-      conflicts.length > 0 || missingRestoreRecordCount > 0 || !cleanupHealthy
+      conflicts.length > 0 || missingRestoreRecordCount > 0 || !cleanupHealthy || hasSelfCheckErrors
         ? 'warning'
         : 'healthy';
 
@@ -111,9 +133,11 @@ export class DiagnosticsCenter {
       },
       errorLogs: {
         runtimeErrorCount: runtimeErrors.length,
+        externalErrorCount: externalErrors.length,
         actionFailureCount: actionErrors.length,
         recentActionFailures: actionErrors.slice(0, 10),
       },
+      conflictSelfCheck: selfCheck,
     };
   }
 }

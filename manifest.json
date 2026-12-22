@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.6",
+  "version": "3.0.7",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "4d7d36fb41d8f80f05f5785afbd7860c6fff1ce08f1954e541873c20ec7b02b1",
+  "sha256": "e5a737070199910c768364b35aaadf9da90370a46cad9831c6a9c3ce01c36d9a",
   "changelog": [
+    {
+      "version": "3.0.7",
+      "date": "2026-12-22",
+      "items": [
+        "新增：诊断中心升级跨扩展与脚本冲突自检，自动定位按键遮挡、误隐藏、透明浮层与外部脚本报错归属，并内嵌至统一管理中心。",
+        "新增：内置「指哪查哪」点击冲突探测与「暂停 8 秒对比自测」，无需看控制台即可揪出冲突插件并一键自助修复或复制脱敏报告。"
+      ]
+    },
     {
       "version": "3.0.6",
       "date": "2026-12-21",
@@ -359,5 +367,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-12-21"
+  "updatedAt": "2026-12-22"
 }

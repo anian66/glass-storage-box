@@ -11,6 +11,14 @@ import { ExtensionAdapterManager } from '../src/adapters/extensionAdapterManager
 import { ExtensionService } from '../src/services/extensionService.js';
 import { ActionService, PERMISSION_LEVELS } from '../src/services/actionService.js';
 import { DiagnosticsCenter } from '../src/diagnostics/diagnosticsCenter.js';
+import { ManagementCenterUI } from '../src/ui/managementCenter.js';
+import {
+  collectEnvironmentInventory,
+  attributeErrorToOwner,
+  attributeDomNodeOwner,
+  analyzePointHitStack,
+  auditEnvironmentConflicts,
+} from '../src/diagnostics/conflictSelfCheck.js';
 
 const tests = [];
 function test(name, fn) {
@@ -198,6 +206,232 @@ test('诊断中心聚合六大体检域并验证生命周期清理健康度', as
   assert.equal(reportAfter.lifecycleCleanup.observers, 0);
   assert.equal(reportAfter.lifecycleCleanup.timeouts, 0);
   assert.equal(reportAfter.lifecycleCleanup.cleanupHealthy, true);
+});
+
+test('跨扩展与酒馆助手脚本报错归因 + 「指哪查哪」图层冲突探测', () => {
+  const inventory = collectEnvironmentInventory({
+    stContext: {
+      extensions: [
+        { id: 'third-party/st-memory-enhancement', display_name: '记忆增强插件', enabled: true },
+        { id: 'third-party/live2d-pet', display_name: '动态桌宠', enabled: true },
+      ],
+      extensionSettings: { disabledExtensions: [] },
+    },
+    scriptEntries: [
+      { id: 'sc-preset-helper', name: '预设美化助手', content: 'document.getElementById("preset-mask-layer")' },
+    ],
+  });
+
+  // 1. 报错归因：准确区分自身、第三方扩展、酒馆助手具体脚本、油猴脚本与酒馆本体
+  const selfErr = attributeErrorToOwner({ filename: '/scripts/extensions/third-party/glass-storage-box/modules/ui.js', message: 'err' }, inventory);
+  assert.equal(selfErr.isSelf, true);
+
+  const extErr = attributeErrorToOwner({
+    filename: 'http://127.0.0.1:8000/scripts/extensions/third-party/st-memory-enhancement/index.js',
+    message: 'Cannot read properties of null',
+  }, inventory);
+  assert.equal(extErr.kind, 'extension');
+  assert.ok(extErr.label.includes('记忆增强插件'));
+
+  const thScriptErr = attributeErrorToOwner({
+    filename: 'http://127.0.0.1:8000/scripts/extensions/third-party/JS-Slash-Runner/runner.js',
+    stack: 'Error: fail on #preset-mask-layer',
+    message: 'fail on #preset-mask-layer',
+  }, inventory);
+  assert.equal(thScriptErr.kind, 'tavern-script');
+  assert.ok(thScriptErr.label.includes('预设美化助手'));
+
+  // 2. 「指哪查哪」图层栈探测：第三方透明浮层遮挡原生预设删除按钮
+  const makeMockEl = ({ tagName = 'DIV', id = '', className = '', title = '', isOrb = false, isNative = false, parked = false, disabled = false, style = {} }) => {
+    const el = {
+      nodeType: 1,
+      tagName,
+      id,
+      className,
+      disabled,
+      _style: { display: 'block', visibility: 'visible', pointerEvents: 'auto', zIndex: '10', opacity: '1', position: 'fixed', ...style },
+      getAttribute(k) {
+        if (k === 'title') return title;
+        if (k === 'data-st-dock-parked') return parked ? '1' : null;
+        if (k === 'disabled') return disabled ? '' : null;
+        return null;
+      },
+      hasAttribute(k) { return this.getAttribute(k) !== null; },
+      classList: {
+        contains(c) { return className.split(/\s+/).includes(c) || (parked && c === 'st-dock-parked') || (isOrb && c === 'st-dock-orb'); },
+      },
+      closest(sel) {
+        if (isOrb && (sel === '#st-glass-dock-root' || sel === '.st-dock-orb')) return el;
+        if (isNative && sel.includes('#top-settings-holder')) return el;
+        if (tagName === 'BUTTON' && sel.includes('button')) return el;
+        return null;
+      },
+      contains(other) { return other === el; },
+    };
+    return el;
+  };
+  const fakeWin = { getComputedStyle: (n) => n._style };
+
+  const blockerMask = makeMockEl({
+    tagName: 'DIV',
+    id: 'preset-mask-layer',
+    style: { zIndex: '99999', opacity: '0', pointerEvents: 'auto' },
+  });
+  const nativeDeleteBtn = makeMockEl({
+    tagName: 'BUTTON',
+    id: 'delete_oai_preset',
+    title: '删除预设',
+    isNative: true,
+    style: { zIndex: '100', cursor: 'pointer' },
+  });
+
+  const probeThirdParty = analyzePointHitStack({
+    x: 340,
+    y: 120,
+    elementsAtPoint: [blockerMask, nativeDeleteBtn],
+    hostWin: fakeWin,
+    inventory,
+  });
+  assert.equal(probeThirdParty.verdictCode, 'BLOCKED_BY_THIRD_PARTY');
+  assert.equal(probeThirdParty.isDockFault, false);
+  assert.ok(probeThirdParty.culpritLabel.includes('预设美化助手'));
+  assert.ok(probeThirdParty.verdictTitle.includes('不是收纳盒'));
+
+  // 3. 「指哪查哪」图层栈探测：收纳盒自身悬浮球热区压住原生按钮 -> 给出 relocate-orb-safe 一键修复动作
+  const dockOrb = makeMockEl({ tagName: 'BUTTON', className: 'st-dock-orb', isOrb: true, style: { zIndex: '99952' } });
+  const probeOrb = analyzePointHitStack({
+    x: 380,
+    y: 28,
+    elementsAtPoint: [dockOrb, nativeDeleteBtn],
+    hostWin: fakeWin,
+    inventory,
+  });
+  assert.equal(probeOrb.verdictCode, 'BLOCKED_BY_DOCK_ORB');
+  assert.equal(probeOrb.isDockFault, true);
+  assert.equal(probeOrb.fixAction, 'relocate-orb-safe');
+
+  // 4. 「指哪查哪」图层栈探测：按钮被误标记停泊隐藏 -> 给出 unpark-and-whitelist-target 一键修复动作
+  const parkedBtn = makeMockEl({ tagName: 'BUTTON', id: 'delete_oai_preset', title: '删除预设', isNative: true, parked: true, style: { pointerEvents: 'none' } });
+  const probeParked = analyzePointHitStack({
+    x: 340,
+    y: 120,
+    elementsAtPoint: [parkedBtn],
+    hostWin: fakeWin,
+    inventory,
+  });
+  assert.equal(probeParked.verdictCode, 'PARKED_BY_DOCK');
+  assert.equal(probeParked.fixAction, 'unpark-and-whitelist-target');
+});
+
+test('环境冲突自动自检：顶栏遮挡、原生误隐藏、全屏透明劫持层、宿主滤镜与外部报错汇总', async () => {
+  const inventory = collectEnvironmentInventory({
+    stContext: {
+      extensions: [{ id: 'third-party/broken-ui-ext', display_name: '故障美化扩展', enabled: true }],
+      extensionSettings: { disabledExtensions: [] },
+    },
+    scriptEntries: [{ name: '全屏遮罩脚本', content: 'ghost-fullscreen-shield' }],
+  });
+  inventory.containingBlockIssues.push({ target: 'body', traits: ['filter: blur(0px)'] });
+
+  const rightTopBtn = {
+    nodeType: 1,
+    tagName: 'DIV',
+    id: 'persona-management-button',
+    className: 'drawer-icon',
+    isConnected: true,
+    _style: { display: 'flex', visibility: 'visible', opacity: '1', pointerEvents: 'auto' },
+    getBoundingClientRect: () => ({ left: 365, top: 8, right: 395, bottom: 38, width: 30, height: 30 }),
+    getAttribute: (k) => (k === 'title' ? '用户人设' : null),
+  };
+  const accidentallyParkedPresetTrash = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'delete_oai_preset',
+    className: 'menu_button st-dock-parked',
+    isConnected: true,
+    getAttribute: (k) => (k === 'title' ? '删除当前预设' : (k === 'data-st-dock-parked' ? '1' : null)),
+  };
+  const popupContainer = {
+    id: 'preset_popup',
+    querySelectorAll: (sel) => (sel.includes('st-dock-parked') ? [accidentallyParkedPresetTrash] : []),
+  };
+  const ghostOverlay = {
+    nodeType: 1,
+    tagName: 'DIV',
+    id: 'ghost-fullscreen-shield',
+    className: '',
+    childElementCount: 0,
+    _style: {
+      display: 'block',
+      visibility: 'visible',
+      pointerEvents: 'auto',
+      position: 'fixed',
+      opacity: '0',
+      backgroundColor: 'transparent',
+      zIndex: '100000',
+    },
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 800, width: 400, height: 800 }),
+    getAttribute: () => null,
+    closest: () => null,
+    classList: { contains: () => false },
+  };
+
+  const mockDoc = {
+    body: { children: [ghostOverlay] },
+    getElementById: () => null,
+    querySelectorAll: (sel) => {
+      if (sel === '.popup') return [popupContainer];
+      if (sel === '#persona-management-button') return [rightTopBtn];
+      return [];
+    },
+    elementsFromPoint: () => [rightTopBtn],
+  };
+  const mockWin = {
+    innerWidth: 400,
+    innerHeight: 800,
+    getComputedStyle: (n) => n._style || { display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto' },
+  };
+
+  const audit = auditEnvironmentConflicts({
+    doc: mockDoc,
+    hostWin: mockWin,
+    // 悬浮球热区刚好与右上角按钮 (365..395, 8..38) 重叠
+    orbRect: { left: 376, top: 10, right: 400, bottom: 48, width: 24, height: 38 },
+    viewport: { vw: 400, vh: 800 },
+    isPickMode: true,
+    inventory,
+    externalErrors: [
+      { ownerLabel: '第三方扩展「故障美化扩展 (broken-ui-ext)」', message: 'Uncaught TypeError: x is undefined', count: 2 },
+    ],
+  });
+
+  const codes = audit.issues.map((i) => i.code);
+  assert.ok(codes.includes('ERR_PICK_MODE_STUCK'), '应检出残留拾取模式拦截');
+  assert.ok(codes.includes('ERR_NATIVE_ACCIDENTALLY_PARKED'), '应检出原生预设删除按钮被误隐藏');
+  assert.ok(codes.includes('ERR_ORB_OCCLUDES_NATIVE_UI'), '应检出悬浮球热区遮挡右上角原生按钮');
+  assert.ok(codes.includes('WARN_INVISIBLE_CLICK_BLOCKER'), '应检出第三方脚本残留的全屏透明遮罩并点名脚本');
+  assert.ok(codes.includes('WARN_HOST_CSS_CONTAINING_BLOCK'), '应检出宿主 CSS 滤镜包含块特征');
+  assert.ok(codes.includes('INFO_THIRD_PARTY_SCRIPT_ERROR'), '应汇总其他扩展自身抛出的报错并点名扩展');
+
+  const ghostIssue = audit.issues.find((i) => i.code === 'WARN_INVISIBLE_CLICK_BLOCKER');
+  assert.ok(ghostIssue.ownerLabel.includes('全屏遮罩脚本'));
+
+  // 验证管理中心 diagnostics 页支持内嵌挂载容器输出
+  const { reg, resSvc, extSvc, bus } = await (async () => {
+    const h = await createP6Harness();
+    return h;
+  })();
+  const hubWithInlineDiag = new ManagementCenterUI({
+    doc: null,
+    registry: reg,
+    resourceService: resSvc,
+    extensionService: extSvc,
+    bus,
+    mountDiagnosticsPanel: () => {},
+  });
+  hubWithInlineDiag.setPage('diagnostics');
+  const html = hubWithInlineDiag.buildHtml();
+  assert.ok(html.includes('data-hub-diagnostics-host="1"'), '管理中心诊断页应直接渲染内嵌自检挂载容器');
 });
 
 let passed = 0;
