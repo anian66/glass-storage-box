@@ -215,6 +215,7 @@ export function recordDiagError(code, scope, message, err = null, extra = null) 
     const rawStack = err && err.stack ? String(err.stack).split('\n').slice(0, 6).join('\n') : '';
     const rawMsg = err && err.message ? String(err.message) : String(message || 'Unknown error');
     const entry = {
+      ts: Date.now(),
       time: new Date().toISOString(),
       code: String(code || 'ERR_RUNTIME_EXCEPTION'),
       scope: String(scope || 'dock'),
@@ -237,6 +238,7 @@ export function recordExternalScriptError(filename = '', message = '', stack = '
   try {
     const inventory = buildLiveEnvironmentInventory();
     const owner = attributeErrorToOwner({ filename, stack, message }, inventory);
+    if (owner.kind === 'sillytavern-core') return;
     const cleanMsg = redactSensitiveText(String(message || 'Script error')).slice(0, 220);
     if (!cleanMsg || cleanMsg === 'ResizeObserver loop completed with undelivered notifications.' || cleanMsg === 'ResizeObserver loop limit exceeded') {
       return;
@@ -294,12 +296,40 @@ export function onDiagRejection(ev) {
   } catch (_) {}
 }
 
+export function getDiagIssueKey(issue) {
+  if (!issue) return '';
+  return `${issue.code || ''}::${issue.sig || ''}::${issue.ownerLabel || ''}`;
+}
+
+export function isDiagIssueDismissed(issue) {
+  if (!issue) return false;
+  return Boolean(runtime.dismissedDiagKeys && runtime.dismissedDiagKeys.has(getDiagIssueKey(issue)));
+}
+
 export function syncDiagBadge() {
   if (!dom.diagBtn) return;
-  const hasErr = diagRuntimeErrors.length > 0 || Boolean(runtime.lastDiagResult && runtime.lastDiagResult.issues.some((x) => x.severity === 'error'));
-  const hasWarn = Boolean(runtime.lastDiagResult && runtime.lastDiagResult.issues.some((x) => x.severity === 'warn'));
+  const activeIssues = runtime.lastDiagResult && Array.isArray(runtime.lastDiagResult.issues)
+    ? runtime.lastDiagResult.issues.filter((x) => !isDiagIssueDismissed(x))
+    : null;
+  const hasErr = activeIssues
+    ? activeIssues.some((x) => x.severity === 'error')
+    : diagRuntimeErrors.length > 0;
+  const hasWarn = Boolean(activeIssues && activeIssues.some((x) => x.severity === 'warn'));
   dom.diagBtn.classList.toggle('has-diag-error', hasErr);
   dom.diagBtn.classList.toggle('has-diag-warn', !hasErr && hasWarn);
+}
+
+export function autoRefreshQuietDiagBadge() {
+  if (runtime.isCleanedUp) return;
+  const hadBadgeOrErrors =
+    diagRuntimeErrors.length > 0 ||
+    Boolean(dom.diagBtn?.classList?.contains?.('has-diag-error')) ||
+    Boolean(dom.diagBtn?.classList?.contains?.('has-diag-warn')) ||
+    Boolean(runtime.lastDiagResult?.issues?.some?.((x) => x.severity === 'error' || x.severity === 'warn'));
+  if (!hadBadgeOrErrors) return;
+  try {
+    runDiagnosticScan({ autoQuiet: true });
+  } catch (_) {}
 }
 
 // ==================== 内置跨扩展冲突自检与节点快照引擎 ====================
@@ -342,7 +372,7 @@ export function describeElSnapshot(el) {
   };
 }
 
-export function runDiagnosticScan() {
+export function runDiagnosticScan(scanOpts = {}) {
   const issues = [];
   const itemsSummary = [];
   const { vw, vh } = getViewportSize();
@@ -684,6 +714,28 @@ export function runDiagnosticScan() {
       fixAction: 'prune-missing-saved',
       snippet: JSON.stringify(missingSaved.slice(0, 8), null, 2),
     });
+  }
+
+  // 4.5 无实时冲突/故障时自动消隐已恢复的历史偶发报错与已完成探针卡片
+  const hasLiveDomFault = issues.some((i) => i.severity === 'error' || i.severity === 'warn');
+  if (!hasLiveDomFault) {
+    if (diagRuntimeErrors.length > 0) {
+      const newestTs = diagRuntimeErrors.reduce((mx, e) => Math.max(mx, Number(e?.ts || 0)), 0);
+      if (scanOpts.clearIfHealthy || scanOpts.autoQuiet || newestTs === 0 || (Date.now() - newestTs >= 1800)) {
+        diagRuntimeErrors.length = 0;
+      }
+    }
+    if (runtime.lastPointProbeResult && (runtime.lastPointProbeResult.fixed || !runtime.lastPointProbeResult.isDockFault)) {
+      runtime.lastPointProbeResult = null;
+    }
+    if (
+      runtime.lastIsolationTest &&
+      runtime.lastIsolationTest.outcome &&
+      runtime.lastIsolationTest.outcome !== 'pending-feedback' &&
+      runtime.lastIsolationTest.outcome !== 'fixed-when-paused'
+    ) {
+      runtime.lastIsolationTest = null;
+    }
   }
 
   // 5. 汇总玻璃收纳盒自身捕获到的运行时异常
@@ -1212,6 +1264,8 @@ export function startIsolationBypassTest({ returnTo = 'panel', durationSec = 8 }
 export function cleanupDiagnosticsTools() {
   cancelPointConflictProbe();
   stopIsolationBypassTest(null);
+  runtime.showDiagInfoNotes = false;
+  runtime.showDiagItemTests = false;
 }
 
 // ==================== 实时点击响应测试与报告导出 ====================
@@ -1417,16 +1471,49 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
   if (!container) return;
   const inHub = Boolean(options && options.inHub);
   const returnTo = inHub ? 'hub' : 'panel';
-  const rerender = () => renderDiagnosticsPanelContent(container, options);
+  const rerender = (extraOpts = {}) => renderDiagnosticsPanelContent(container, { ...options, ...extraOpts });
 
-  const res = runDiagnosticScan();
-  const errCount = res.issues.filter((i) => i.severity === 'error').length;
-  const warnCount = res.issues.filter((i) => i.severity === 'warn').length;
-  // 顶部「一键自动修好」仅批量处理 error/warn 级真实故障，避免误批量清理仍在晚加载中的历史记忆指纹
-  const fixableIssues = res.issues.filter((i) => Boolean(i.fixAction) && i.severity !== 'info');
+  const res = runDiagnosticScan({ clearIfHealthy: Boolean(options && options.clearIfHealthy) });
+  const indexedIssues = res.issues.map((it, idx) => ({ it, idx, key: getDiagIssueKey(it) }));
+  const activeAlerts = indexedIssues.filter(({ it }) => (it.severity === 'error' || it.severity === 'warn') && !isDiagIssueDismissed(it));
+  const infoNotes = indexedIssues.filter(({ it }) => it.severity === 'info' && !isDiagIssueDismissed(it));
+
+  if (activeAlerts.length === 0 && !options?.preserveNotesToggle) {
+    runtime.showDiagInfoNotes = false;
+  }
+
+  const errCount = activeAlerts.filter(({ it }) => it.severity === 'error').length;
+  const warnCount = activeAlerts.filter(({ it }) => it.severity === 'warn').length;
+  const fixableIssues = activeAlerts.map(({ it }) => it).filter((i) => Boolean(i.fixAction));
+  const hasFailedClickTest = res.itemsSummary.some((it) => Boolean(it.lastTriggerTrace?.liveTestNoResponse));
+  const showItemTests = Boolean(runtime.showDiagItemTests || hasFailedClickTest);
+  const showInfoNotes = Boolean(runtime.showDiagInfoNotes && infoNotes.length > 0);
+
   const inv = res.inventorySummary || {};
   const probe = runtime.lastPointProbeResult;
   const iso = runtime.lastIsolationTest;
+
+  const renderIssueCard = ({ it, idx, key }) => `
+    <div class="st-diag-card is-${it.severity}" data-diag-issue-card="${escapeAttr(it.code)}">
+      <div class="st-diag-card-head">
+        <span>${escapeHtml(it.title)}</span>
+        <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;">
+          <span class="st-diag-code-badge">${escapeHtml(it.severity === 'error' ? '需处理' : (it.severity === 'warn' ? '冲突提醒' : '环境备注'))}</span>
+          <button type="button" class="st-chip-btn" data-diag-dismiss-key="${escapeAttr(key)}" title="关闭此条提醒" style="padding:1px 6px;font-size:10px;">关闭</button>
+        </span>
+      </div>
+      ${it.ownerLabel ? `<div class="st-diag-muted" style="font-size:11px;">定位归属：<strong>${escapeHtml(it.ownerLabel)}</strong></div>` : ''}
+      <div><strong>怎么回事：</strong>${escapeHtml(it.reason)}</div>
+      <div class="st-diag-card-sol"><strong>怎么办：</strong>${escapeHtml(it.solution)}</div>
+      ${it.snippet ? `
+        <details style="font-size:10.5px;color:var(--dock-text-muted);">
+          <summary style="cursor:pointer;user-select:none;">查看技术快照</summary>
+          <pre class="st-diag-snippet" style="margin-top:4px;">${escapeHtml(it.snippet)}</pre>
+        </details>
+      ` : ''}
+      ${it.fixAction ? `<div><button type="button" class="st-chip-btn is-active" data-diag-fix-idx="${idx}">${it.fixAction === 'release-item' ? '移出恢复此项' : '一键修复此项'}</button></div>` : ''}
+    </div>
+  `;
 
   const probeCardHtml = probe ? `
     <div class="st-diag-card ${probe.isDockFault ? 'is-error' : 'is-info'}" data-diag-probe-card="1">
@@ -1461,7 +1548,7 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
         </div>
       ` : (iso.outcome === 'still-broken' ? `
         <div><strong>自测结论：已 100% 排除玻璃收纳盒干扰！</strong></div>
-        <div class="st-diag-card-sol">在收纳盒完全暂停隐藏期间问题依然存在，说明根因在其他第三方扩展、酒馆助手脚本或美化主题。你可以点上方「指哪查哪」直接揪出挡路脚本，或查看下方的外部脚本报错清单。</div>
+        <div class="st-diag-card-sol">在收纳盒完全暂停隐藏期间问题依然存在，说明根因在其他第三方扩展、酒馆助手脚本或美化主题。你可以点上方「指哪查哪」直接揪出挡路脚本。</div>
       ` : `
         <div><strong>自测结论：确认与收纳盒存在位置或收纳项重叠。</strong></div>
         <div class="st-diag-card-sol">请点上方「指哪查哪」点一下那个按键，盒子会自动帮你把悬浮球挪开或把误收项加入永久放行白名单。</div>
@@ -1478,74 +1565,88 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
         <div class="st-diag-summary-stats">
           ${errCount > 0 ? `<span class="st-diag-pill is-error">需处理 ${errCount}</span>` : ''}
           ${warnCount > 0 ? `<span class="st-diag-pill is-warn">冲突提醒 ${warnCount}</span>` : ''}
-          ${errCount === 0 && warnCount === 0 ? `<span class="st-diag-pill is-ok">自检无冲突</span>` : ''}
-          <span class="st-diag-muted">已检 ${res.env.dockedCount} 个收纳项 · ${inv.extensionsTotal ?? 0} 个扩展 · ${inv.tavernScriptsTotal ?? 0} 个脚本</span>
+          ${errCount === 0 && warnCount === 0 ? `<span class="st-diag-pill is-ok">运行正常 · 无异常提醒</span>` : ''}
+          <span class="st-diag-muted">已检 ${res.env.dockedCount} 个收纳项 · ${inv.extensionsTotal ?? 0} 个扩展</span>
         </div>
         <button type="button" class="st-dock-ghost-btn" data-diag-action="rescan" style="padding:4px 9px;font-size:11px;">重新自检</button>
       </div>
 
-      <div class="st-dock-field">
-        <span class="st-dock-field-label">自助冲突定位工具（不用看代码，点一下就知道是谁冲突）</span>
-        <div class="st-diag-actions-row">
-          <button type="button" class="st-dock-primary-btn" data-diag-action="point-probe" style="flex:1;">指哪查哪（点一下失灵按键）</button>
-          <button type="button" class="st-dock-ghost-btn" data-diag-action="isolation-test" style="flex:1;">暂停盒子 8 秒对比验真凶</button>
+      ${activeAlerts.length === 0 ? `
+        <div class="st-diag-card is-info" data-diag-healthy-card="1">
+          <div class="st-diag-card-head">
+            <span>自检通过：当前无冲突或报错，已自动关闭常规提醒</span>
+            ${infoNotes.length > 0 ? `
+              <button type="button" class="st-chip-btn" data-diag-action="toggle-info-notes" style="padding:2px 8px;font-size:10.5px;">
+                ${showInfoNotes ? '收起环境备注' : `环境备注 (${infoNotes.length})`}
+              </button>
+            ` : ''}
+          </div>
+          <div class="st-diag-muted">盒内收纳项、原生按钮与共存扩展均运行正常。若后续感觉屏幕某处点不动，随时用下方「指哪查哪」点一下即可定位。</div>
         </div>
-      </div>
+      ` : `
+        <div class="st-dock-field">
+          <div class="st-dock-field-row">
+            <span class="st-dock-field-label">发现需要留意的冲突或异常 (${activeAlerts.length})</span>
+            <button type="button" class="st-chip-btn" data-diag-action="dismiss-all-alerts" style="padding:2px 8px;font-size:10.5px;">全部关闭提醒</button>
+          </div>
+          <div class="st-diag-issue-list" style="margin-top:6px;">
+            ${activeAlerts.map(renderIssueCard).join('')}
+          </div>
+        </div>
+      `}
+
+      ${showInfoNotes ? `
+        <div class="st-dock-field" data-diag-info-notes-section="1">
+          <div class="st-dock-field-row">
+            <span class="st-dock-field-label">常规环境备注（非故障，仅供查阅）</span>
+            <button type="button" class="st-chip-btn" data-diag-action="toggle-info-notes" style="padding:2px 8px;font-size:10.5px;">收起</button>
+          </div>
+          <div class="st-diag-issue-list" style="margin-top:6px;">
+            ${infoNotes.map(renderIssueCard).join('')}
+          </div>
+        </div>
+      ` : ''}
 
       ${probeCardHtml}
       ${isoCardHtml}
 
-      <div class="st-diag-actions-row">
-        ${fixableIssues.length > 0 ? `<button type="button" class="st-dock-primary-btn" data-diag-action="fix-all" style="flex:1;">一键自动修好可修项 (${fixableIssues.length})</button>` : ''}
-        <button type="button" class="st-dock-ghost-btn" data-diag-action="copy-report" style="flex:1;">复制完整自检报告发给作者</button>
-      </div>
-
       <div class="st-dock-field">
-        <span class="st-dock-field-label">自动冲突与报错自检结论</span>
-        <div class="st-diag-issue-list">
-          ${res.issues.length === 0 ? `
-            <div class="st-diag-card is-info">
-              <div class="st-diag-card-head"><span>自检通过：未发现收纳盒冲突或按键误隐藏</span></div>
-              <div>已自动排查酒馆顶栏/预设/发送等原生按钮遮挡、透明浮层劫持、双开冲突与外部脚本报错。如果屏幕某处仍点不动，直接点上方「指哪查哪」去点一下那个位置即可定位真凶。</div>
-            </div>
-          ` : res.issues.map((it, idx) => `
-            <div class="st-diag-card is-${it.severity}">
-              <div class="st-diag-card-head">
-                <span>${escapeHtml(it.title)}</span>
-                <span class="st-diag-code-badge">${escapeHtml(it.severity === 'error' ? '需处理' : (it.severity === 'warn' ? '冲突提醒' : '环境识别'))}</span>
-              </div>
-              ${it.ownerLabel ? `<div class="st-diag-muted" style="font-size:11px;">定位归属：<strong>${escapeHtml(it.ownerLabel)}</strong></div>` : ''}
-              <div><strong>怎么回事：</strong>${escapeHtml(it.reason)}</div>
-              <div class="st-diag-card-sol"><strong>怎么办：</strong>${escapeHtml(it.solution)}</div>
-              ${it.snippet ? `<pre class="st-diag-snippet">${escapeHtml(it.snippet)}</pre>` : ''}
-              ${it.fixAction ? `<div><button type="button" class="st-chip-btn is-active" data-diag-fix-idx="${idx}">${it.fixAction === 'release-item' ? '移出恢复此项' : '一键修复此项'}</button></div>` : ''}
-            </div>
-          `).join('')}
+        <span class="st-dock-field-label">自助排障工具</span>
+        <div class="st-diag-actions-row">
+          ${fixableIssues.length > 0 ? `<button type="button" class="st-dock-primary-btn" data-diag-action="fix-all" style="flex:1 1 100%;">一键自动修好可修项 (${fixableIssues.length})</button>` : ''}
+          <button type="button" class="${fixableIssues.length > 0 ? 'st-dock-ghost-btn' : 'st-dock-primary-btn'}" data-diag-action="point-probe" style="flex:1;">指哪查哪</button>
+          <button type="button" class="st-dock-ghost-btn" data-diag-action="isolation-test" style="flex:1;">暂停 8 秒验真凶</button>
+          <button type="button" class="st-dock-ghost-btn" data-diag-action="copy-report" style="flex:1;">复制自检报告</button>
         </div>
       </div>
 
       ${res.itemsSummary.length > 0 ? `
         <div class="st-dock-field">
-          <span class="st-dock-field-label">盒内单项实时点击测试（排查「收进盒后点不开」）</span>
-          <div class="st-diag-test-list">
-            ${res.itemsSummary.map((it) => `
-              <div class="st-diag-test-row">
-                <div class="st-diag-test-meta" title="${escapeAttr(`${it.label} (${it.ownerLabel || it.sig})`)}">
-                  <strong>${escapeHtml(it.label)}</strong>
-                  <span class="st-diag-muted"> · ${it.dockMode === 'reparent' ? '原生直移' : '镜像代理'}${it.ownerLabel ? ` · ${escapeHtml(it.ownerLabel)}` : ''}</span>
-                  ${it.lastTriggerTrace?.liveTestNoResponse ? '<span style="color:#ef4444;font-weight:600;"> · 未响应</span>' : ''}
-                </div>
-                <button type="button" class="st-chip-btn" data-diag-test-sig="${escapeAttr(it.sig)}">测试点击</button>
-                <button type="button" class="st-chip-btn" data-diag-toggle-sig="${escapeAttr(it.sig)}">切模式</button>
-              </div>
-            `).join('')}
+          <div class="st-dock-field-row">
+            <span class="st-dock-field-label">盒内单项点击测试 (${res.itemsSummary.length})</span>
+            <button type="button" class="st-chip-btn" data-diag-action="toggle-item-tests">${showItemTests ? '收起列表' : '展开测试'}</button>
           </div>
+          ${showItemTests ? `
+            <div class="st-diag-test-list" style="margin-top:6px;">
+              ${res.itemsSummary.map((it) => `
+                <div class="st-diag-test-row">
+                  <div class="st-diag-test-meta" title="${escapeAttr(`${it.label} (${it.ownerLabel || it.sig})`)}">
+                    <strong>${escapeHtml(it.label)}</strong>
+                    <span class="st-diag-muted"> · ${it.dockMode === 'reparent' ? '原生直移' : '镜像代理'}${it.ownerLabel ? ` · ${escapeHtml(it.ownerLabel)}` : ''}</span>
+                    ${it.lastTriggerTrace?.liveTestNoResponse ? '<span style="color:#ef4444;font-weight:600;"> · 未响应</span>' : ''}
+                  </div>
+                  <button type="button" class="st-chip-btn" data-diag-test-sig="${escapeAttr(it.sig)}">测试点击</button>
+                  <button type="button" class="st-chip-btn" data-diag-toggle-sig="${escapeAttr(it.sig)}">切模式</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
         </div>
       ` : ''}
 
       <div class="st-dock-field">
         <div class="st-dock-field-row">
-          <span class="st-dock-field-label">当前酒馆已启用扩展与脚本环境清单</span>
+          <span class="st-dock-field-label">已启用扩展与环境清单</span>
           <button type="button" class="st-chip-btn" data-diag-action="toggle-env">展开核对</button>
         </div>
         <div class="st-diag-card is-info" data-diag-env-box style="display:none;margin-top:6px;">
@@ -1558,14 +1659,14 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
 
       <div class="st-dock-field">
         <div class="st-dock-field-row">
-          <span class="st-dock-field-label">开发者排查代码（已自动脱敏密钥与隐私路径）</span>
+          <span class="st-dock-field-label">开发者排查代码（已自动脱敏）</span>
           <button type="button" class="st-chip-btn" data-diag-action="toggle-report">展开查看</button>
         </div>
         <textarea class="st-diag-report-box" readonly data-diag-report-box style="display:none;"></textarea>
       </div>
 
       <div class="st-dock-field-row">
-        <button type="button" class="st-dock-ghost-btn" data-diag-action="clear-errors">清空报错与探测记录</button>
+        <button type="button" class="st-dock-ghost-btn" data-diag-action="clear-errors">重置全部记录</button>
         ${!inHub ? `<button type="button" class="st-dock-primary-btn" data-diag-action="back">返回收纳盒</button>` : ''}
       </div>
     </div>
@@ -1578,7 +1679,36 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
   };
 
   container.querySelector('[data-diag-action="rescan"]')?.addEventListener('click', () => {
-    renderDiagnosticsPanel(container, options);
+    renderDiagnosticsPanel(container, { ...options, clearIfHealthy: true });
+  });
+  container.querySelector('[data-diag-action="toggle-info-notes"]')?.addEventListener('click', () => {
+    runtime.showDiagInfoNotes = !runtime.showDiagInfoNotes;
+    rerender({ preserveNotesToggle: true });
+  });
+  container.querySelector('[data-diag-action="toggle-item-tests"]')?.addEventListener('click', () => {
+    runtime.showDiagItemTests = !showItemTests;
+    rerender({ preserveNotesToggle: true });
+  });
+  container.querySelector('[data-diag-action="dismiss-all-alerts"]')?.addEventListener('click', () => {
+    if (!runtime.dismissedDiagKeys) runtime.dismissedDiagKeys = new Set();
+    for (const { key } of activeAlerts) {
+      if (key) runtime.dismissedDiagKeys.add(key);
+    }
+    diagRuntimeErrors.length = 0;
+    syncDiagBadge();
+    rerender({ clearIfHealthy: true });
+  });
+  container.querySelectorAll('[data-diag-dismiss-key]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-diag-dismiss-key');
+      if (key) {
+        if (!runtime.dismissedDiagKeys) runtime.dismissedDiagKeys = new Set();
+        runtime.dismissedDiagKeys.add(key);
+        if (key.startsWith('ERR_RUNTIME_EXCEPTION::')) diagRuntimeErrors.length = 0;
+        syncDiagBadge();
+        rerender({ preserveNotesToggle: true });
+      }
+    });
   });
   container.querySelector('[data-diag-action="point-probe"]')?.addEventListener('click', () => {
     startPointConflictProbe({ returnTo });
@@ -1588,7 +1718,7 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
   });
   container.querySelector('[data-diag-action="dismiss-probe"]')?.addEventListener('click', () => {
     runtime.lastPointProbeResult = null;
-    rerender();
+    rerender({ preserveNotesToggle: true });
   });
   container.querySelector('[data-diag-action="fix-probe"]')?.addEventListener('click', () => {
     if (runtime.lastPointProbeResult) {
@@ -1598,19 +1728,19 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
         targetSig: runtime.lastPointProbeResult.targetSig || '',
         targetElementId: runtime.lastPointProbeResult.targetElementId || '',
       });
-      rerender();
+      rerender({ clearIfHealthy: true });
     }
   });
   container.querySelector('[data-diag-action="dismiss-iso"]')?.addEventListener('click', () => {
     runtime.lastIsolationTest = null;
-    rerender();
+    rerender({ preserveNotesToggle: true });
   });
   container.querySelectorAll('[data-diag-iso-ans]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const ans = btn.getAttribute('data-diag-iso-ans');
       if (runtime.lastIsolationTest && ans) {
         runtime.lastIsolationTest.outcome = ans;
-        rerender();
+        rerender({ preserveNotesToggle: true });
       }
     });
   });
@@ -1622,10 +1752,12 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
     diagExternalErrors.length = 0;
     runtime.lastPointProbeResult = null;
     runtime.lastIsolationTest = null;
+    runtime.dismissedDiagKeys?.clear?.();
+    runtime.showDiagInfoNotes = false;
     for (const item of dockedItems.values()) {
       if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
     }
-    renderDiagnosticsPanel(container, options);
+    renderDiagnosticsPanel(container, { ...options, clearIfHealthy: true });
   });
   container.querySelector('[data-diag-action="fix-all"]')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
@@ -1634,7 +1766,7 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
       for (const issue of fixableIssues) {
         applyDiagnosticFix(issue);
       }
-      renderDiagnosticsPanel(container, options);
+      renderDiagnosticsPanel(container, { ...options, clearIfHealthy: true });
     }, 16);
   });
   container.querySelector('[data-diag-action="toggle-env"]')?.addEventListener('click', (e) => {
@@ -1677,7 +1809,7 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
         btn.textContent = '修复中...';
         setManagedTimeout(() => {
           applyDiagnosticFix(issue);
-          renderDiagnosticsPanel(container, options);
+          renderDiagnosticsPanel(container, { ...options, clearIfHealthy: true });
         }, 16);
       }
     });
@@ -1688,7 +1820,7 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
       btn.disabled = true;
       btn.textContent = '测试中...';
       testDockedItemTrigger(sig, () => {
-        if (inHub || runtime.isDiagOpen) renderDiagnosticsPanel(container, options);
+        if (inHub || runtime.isDiagOpen) renderDiagnosticsPanel(container, { ...options, preserveNotesToggle: true });
       });
     });
   });
@@ -1701,7 +1833,7 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
         setManagedTimeout(() => {
           switchItemDockMode(item, item.dockMode === 'reparent' ? 'mirror' : 'reparent');
           if (item.lastTriggerTrace) item.lastTriggerTrace.liveTestNoResponse = false;
-          renderDiagnosticsPanel(container, options);
+          renderDiagnosticsPanel(container, { ...options, preserveNotesToggle: true });
         }, 16);
       }
     });

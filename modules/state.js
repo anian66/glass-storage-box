@@ -76,6 +76,9 @@ export const runtime = {
   lastDiagResult: null,
   lastPointProbeResult: null,
   lastIsolationTest: null,
+  dismissedDiagKeys: new Set(),
+  showDiagInfoNotes: false,
+  showDiagItemTests: false,
   isPointProbing: false,
   isIsolationTesting: false,
   isScanning: false,
@@ -139,10 +142,18 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.11';
+export const SCRIPT_VERSION = '3.0.12';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.12',
+    date: '2026-12-22',
+    items: [
+      '优化：诊断中心新增「无故障自动静默」机制，自检无真实冲突时自动关闭全部常规提醒卡片、折叠单项测试列表并熄灭顶栏红黄角标，恢复清爽单卡状态。',
+      '修复：启动稳定与开盒时若实时检测已无故障则自动清退历史偶发报错残留，过滤酒馆本体 i18n 控制台噪音，并为提醒卡片支持单项一键关闭与技术代码折叠。',
+    ],
+  },
   {
     version: '3.0.11',
     date: '2026-12-22',

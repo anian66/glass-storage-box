@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v3.0.11 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
+ * 玻璃收纳盒 v3.0.12 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
  * 适用环境：SillyTavern 原生扩展（支持 ES Modules 原生加载）
  * 模块结构：
  *  - ./modules/state.js       : 宿主环境、持久化配置、IndexedDB 图标库与共享运行时状态
@@ -76,7 +76,7 @@ import {
   onPickSuppressEvent,
   cancelSortDrag,
 } from './modules/ui.js';
-import { onDiagWinError, onDiagRejection, cleanupDiagnosticsTools } from './modules/diagnostics.js';
+import { onDiagWinError, onDiagRejection, cleanupDiagnosticsTools, autoRefreshQuietDiagBadge } from './modules/diagnostics.js';
 import { lifecycle } from './src/core/lifecycle.js';
 import { eventBus } from './src/core/eventBus.js';
 import { wireDockServices, disposeDockServices } from './src/services/dockService.js';
@@ -273,6 +273,7 @@ export function init() {
           state.hasCompletedFirstScan = true;
           state.lastHealVersion = SCRIPT_VERSION;
           saveState();
+          autoRefreshQuietDiagBadge();
         } else if (dockedItems.size > 0 && state.lastHealVersion === SCRIPT_VERSION) {
           state.hasCompletedFirstScan = true;
           saveState();

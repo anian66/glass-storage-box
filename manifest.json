@@ -5,12 +5,20 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.11",
+  "version": "3.0.12",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "6d4c8788fff39de4352885563fa4a776d4435aaf27945697a5ba292361e7ae35",
+  "sha256": "fa1f40c3d7b2b03cf05fbd6914aa5ecc60f1b1bdf40ada27f048a4b7166b2f28",
   "changelog": [
+    {
+      "version": "3.0.12",
+      "date": "2026-12-22",
+      "items": [
+        "优化：诊断中心新增「无故障自动静默」机制，自检无真实冲突时自动关闭全部常规提醒卡片、折叠单项测试列表并熄灭顶栏红黄角标，恢复清爽单卡状态。",
+        "修复：启动稳定与开盒时若实时检测已无故障则自动清退历史偶发报错残留，过滤酒馆本体 i18n 控制台噪音，并为提醒卡片支持单项一键关闭与技术代码折叠。"
+      ]
+    },
     {
       "version": "3.0.11",
       "date": "2026-12-22",

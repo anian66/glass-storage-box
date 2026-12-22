@@ -784,6 +784,39 @@ test('v3.0.9 回归：零位移镜像防悬浮球乱飞、inert 隔离防穿透�
     });
     assert.equal(omOwner.id, 'third-party/Outfit-Manager', 'div#om-fab-main 应匹配首字母缩写归属至 Outfit-Manager');
 
+    // 8. v3.0.12 诊断中心「自检无故障自动关闭报错提醒」回归：
+    const diagMod = await import('../modules/diagnostics.js');
+    // (a) 酒馆本体 scripts/i18n.js 噪音不再记入外部脚本报错池
+    const extErrBefore = stateMod.diagExternalErrors.length;
+    diagMod.recordExternalScriptError(
+      'http://127.0.0.1:8000/scripts/i18n.js',
+      "Uncaught TypeError: Cannot read properties of null (reading 'split')",
+      "TypeError: Cannot read properties of null (reading 'split')\n    at translateElement (http://127.0.0.1:8000/scripts/i18n.js:154:51)",
+      'http://127.0.0.1:8000/scripts/i18n.js:154:51'
+    );
+    assert.equal(stateMod.diagExternalErrors.length, extErrBefore, '酒馆本体 i18n 控制台噪音不应写入扩展报错提醒池');
+
+    // (b) 模拟曾经留下过一条历史偶发报错与历史未找到图标 info 备注，实时自检无故障时自动清退报错角标并隐藏常规提醒卡片
+    stateMod.diagRuntimeErrors.push({
+      ts: Date.now() - 5000,
+      time: new Date().toISOString(),
+      code: 'ERR_TRANSIENT',
+      scope: 'boot',
+      message: 'transient boot warning',
+      stack: '',
+    });
+    stateMod.state.savedBalls['div#offline-old-ball'] = { sig: 'div#offline-old-ball', elementId: 'offline-old-ball', label: '离线旧球' };
+    stateMod.dom.diagBtn.classList.add('has-diag-error');
+
+    const diagHost = makeMockEl('DIV');
+    diagMod.renderDiagnosticsPanelContent(diagHost, { inHub: true, clearIfHealthy: true });
+    assert.equal(stateMod.diagRuntimeErrors.length, 0, '实时 DOM 无故障时应自动清退已恢复的历史偶发报错记录');
+    assert.equal(stateMod.dom.diagBtn.classList.contains('has-diag-error'), false, '自检无异常后应自动熄灭顶栏红色报错角标');
+    assert.equal(stateMod.dom.diagBtn.classList.contains('has-diag-warn'), false, '自检无异常后应自动熄灭顶栏黄色提醒角标');
+    assert.ok(diagHost.innerHTML.includes('data-diag-healthy-card="1"'), '无故障时应渲染清爽单卡通过状态');
+    assert.equal(diagHost.innerHTML.includes('data-diag-info-notes-section="1"'), false, '无故障时常规环境备注提醒卡片应默认自动关闭收起');
+
+    delete stateMod.state.savedBalls['div#offline-old-ball'];
     ui.clearIdleHide();
   } finally {
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;

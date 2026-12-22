@@ -1,8 +1,8 @@
 # 玻璃收纳盒 (Glass Storage Box 3.0)
 
-适用于 SillyTavern（酒馆）的统一扩展、悬浮 UI 与资源毛玻璃管理中心（**v3.0.11**，ES Modules 模块化架构）。
+适用于 SillyTavern（酒馆）的统一扩展、悬浮 UI 与资源毛玻璃管理中心（**v3.0.12**，ES Modules 模块化架构）。
 
-## 核心能力（v3.0.11）
+## 核心能力（v3.0.12）
 
 - **悬浮球 & 灵动岛双模收纳**：完整保留 v2.x 原生直移与非侵入镜像双引擎、VDOM / Shadow DOM 硬护栏、四维指纹记忆、手动拾取与自定义毛玻璃外观。
 - **统一对象模型与注册中心**：为扩展、悬浮 UI、资源与自定义入口建立稳定唯一 ID、纯引用分类/标签/收藏关系，严格隔离「移除收纳盒索引」与「删除原始资源」。
@@ -22,7 +22,7 @@
 
 ## 目录结构
 
-- `manifest.json`：SillyTavern 扩展清单、版本号（`3.0.11`）、更新日志与 `st_floating_dock.js` SHA-256 校验值。
+- `manifest.json`：SillyTavern 扩展清单、版本号（`3.0.12`）、更新日志与 `st_floating_dock.js` SHA-256 校验值。
 - `st_floating_dock.js`：SillyTavern 原生扩展 ES Module 入口与生命周期编排。
 - `modules/`：保留并解耦的 v2.x 稳定悬浮窗引擎层（`state.js`、`scanner.js`、`dockEngine.js`、`ui.js`、`diagnostics.js`）。
 - `src/core/`：核心基础设施（`logger`、`eventBus`、`lifecycle`、`migrations`、`storage`、`registry`、`serviceBridge`、`domGuards`、`idGenerator`、`models`、`relations`、`backupService`）。

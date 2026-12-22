@@ -73,7 +73,7 @@ import {
   refreshAllIcons,
   isElParked,
 } from './dockEngine.js';
-import { renderDiagnosticsPanel, syncDiagBadge, onDiagWinError, onDiagRejection } from './diagnostics.js';
+import { renderDiagnosticsPanel, syncDiagBadge, autoRefreshQuietDiagBadge, onDiagWinError, onDiagRejection } from './diagnostics.js';
 import { invokeAction } from '../src/core/serviceBridge.js';
 
 export function applyAppearanceVars() {
@@ -3114,6 +3114,7 @@ export function setPanelOpen(open) {
     renderFolderBar();
     applyFolderFilter();
     updateReleasedBar();
+    autoRefreshQuietDiagBadge();
   } else {
     setSortMode(false);
     switchSubView(null);
