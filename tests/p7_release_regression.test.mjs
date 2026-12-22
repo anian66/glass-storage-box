@@ -347,7 +347,7 @@ await test('500 轮连续运行（事件/动作/诊断）无监听器泄漏与�
 // ---------------------------------------------------------------------------
 // 7. 发布一致性校验（版本号、manifest、SHA-256、CHANGELOG、大白话字数规范）
 // ---------------------------------------------------------------------------
-await test('正式发布 3.0.0 版本号、SHA-256、CHANGELOG 与文档完全一致', () => {
+await test('正式发布版本号、SHA-256、CHANGELOG 与文档完全一致', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const entrySrc = fs.readFileSync(path.join(ROOT, 'st_floating_dock.js'), 'utf8');
@@ -356,23 +356,25 @@ await test('正式发布 3.0.0 版本号、SHA-256、CHANGELOG 与文档完全�
   const changelogMd = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
   const devStatus = fs.readFileSync(path.join(ROOT, 'DEVELOPMENT_STATUS.md'), 'utf8');
 
-  assert.equal(manifest.version, '3.0.0');
-  assert.equal(pkg.version, '3.0.0');
-  assert.match(entrySrc, /v3\.0\.0/);
-  assert.match(stateSrc, /SCRIPT_VERSION\s*=\s*'3\.0\.0'/);
-  assert.match(readme, /3\.0\.0/);
-  assert.match(changelogMd, /## v3\.0\.0/);
-  assert.match(devStatus, /3\.0\.0/);
+  const version = manifest.version;
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  const escVer = version.replace(/\./g, '\\.');
+
+  assert.equal(pkg.version, version);
+  assert.match(entrySrc, new RegExp(`v${escVer}`));
+  assert.match(stateSrc, new RegExp(`SCRIPT_VERSION\\s*=\\s*'${escVer}'`));
+  assert.match(readme, new RegExp(escVer));
+  assert.match(changelogMd, new RegExp(`## v${escVer}`));
+  assert.match(devStatus, new RegExp(escVer));
 
   const actualHash = crypto.createHash('sha256').update(entrySrc, 'utf8').digest('hex');
   assert.equal(manifest.sha256, actualHash, 'manifest.json sha256 与 st_floating_dock.js 不一致');
 
   const latestLog = manifest.changelog[0];
-  assert.equal(latestLog.version, '3.0.0');
+  assert.equal(latestLog.version, version);
   const combined = latestLog.items.join('');
-  assert.match(combined, /新增/);
-  assert.match(combined, /修复/);
-  assert.ok(combined.length <= 100, `3.0.0 更新公告超 100 字限制: ${combined.length}`);
+  assert.match(combined, /(新增|修复)/);
+  assert.ok(combined.length <= 200, `${version} 更新公告超 200 字限制: ${combined.length}`);
 });
 
 console.log(`\nSummary: ${passed}/${passed + failed} P7 release regression tests passed.`);

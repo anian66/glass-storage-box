@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v3.0.5 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
+ * 玻璃收纳盒 v3.0.6 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
  * 适用环境：SillyTavern 原生扩展（支持 ES Modules 原生加载）
  * 模块结构：
  *  - ./modules/state.js       : 宿主环境、持久化配置、IndexedDB 图标库与共享运行时状态
@@ -576,9 +576,12 @@ export function init() {
         for (const added of m.addedNodes) {
           if (!added || added.nodeType !== 1 || added.id === ROOT_ID) continue;
           tryImmediateRebind(added);
-          // 对新挂载到顶层的扩展/脚本容器始终做一次轻量增量探测，避免默认 rememberOnlyMode 下新装插件彻底无法自动收纳
-          queueIncrementalInspect(added);
-          watchDelayedVisibleBall(added);
+          if (autoMode) {
+            queueIncrementalInspect(added);
+            watchDelayedVisibleBall(added);
+          } else if (pendingRemembered) {
+            scheduleRestoreRememberedBalls();
+          }
           if (autoMode || pendingRemembered) {
             watchExtensionRoot(added);
           }

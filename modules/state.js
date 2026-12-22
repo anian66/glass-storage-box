@@ -133,10 +133,19 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.5';
+export const SCRIPT_VERSION = '3.0.6';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.6',
+    date: '2026-12-21',
+    items: [
+      '修复：悬浮球与贴边外型动态避让 SillyTavern 顶栏高度，并收紧 bar/bookmark 透明热区（16px/24px），避免遮挡酒馆右上角按键。',
+      '修复：收紧自动扫描规则与增量探测策略，补齐顶栏/预设/删除按钮/弹窗保护，防止误收影响预设删除垃圾桶等原生按键。',
+      '修复：退出拾取模式立即解除全局阻塞监听，仅保留短时 click 防误触，并在打开面板时自动复位残留拾取态。',
+    ],
+  },
   {
     version: '3.0.5',
     date: '2026-12-19',
@@ -527,6 +536,12 @@ export const EXCLUDED_IDS = new Set([
   'st-glass-dock-hub-overlay',
   'top-bar',
   'top-settings-holder',
+  'options',
+  'extensionsMenu',
+  'delete_oai_preset',
+  'delete_preset',
+  'settings_preset_openai',
+  'openai_preset_select',
   'sheld',
   'chat',
   'form_sheld',

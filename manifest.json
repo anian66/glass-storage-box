@@ -5,12 +5,21 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.5",
+  "version": "3.0.6",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "f22028b53e92f4800647185f9bfa62c67814e29d067184c225a8b133a3708fc0",
+  "sha256": "4d7d36fb41d8f80f05f5785afbd7860c6fff1ce08f1954e541873c20ec7b02b1",
   "changelog": [
+    {
+      "version": "3.0.6",
+      "date": "2026-12-21",
+      "items": [
+        "修复：悬浮球与贴边外型动态避让 SillyTavern 顶栏高度，并收紧 bar/bookmark 透明热区（16px/24px），避免遮挡酒馆右上角按键。",
+        "修复：收紧自动扫描规则与增量探测策略，补齐顶栏/预设/删除按钮/弹窗保护，防止误收影响预设删除垃圾桶等原生按键。",
+        "修复：退出拾取模式立即解除全局阻塞监听，仅保留短时 click 防误触，并在打开面板时自动复位残留拾取态。"
+      ]
+    },
     {
       "version": "3.0.5",
       "date": "2026-12-19",
@@ -350,5 +359,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-12-19"
+  "updatedAt": "2026-12-21"
 }

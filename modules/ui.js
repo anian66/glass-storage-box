@@ -375,7 +375,7 @@ export function injectStyles() {
     /* 外型 3：清新水色书签体（去除外圈气泡，仅保留镂空书签挂边） */
     .st-dock-orb[data-shape="bookmark"],
     .st-dock-orb[data-shape="bookmark"][data-custom-color="true"] {
-      width: calc(30px * var(--orb-scale, 1));
+      width: calc(24px * var(--orb-scale, 1));
       height: calc(38px * var(--orb-scale, 1));
       border-radius: 0;
       background: transparent !important;
@@ -449,7 +449,7 @@ export function injectStyles() {
     /* 外型 5：可贴边的竖状粗线 */
     .st-dock-orb[data-shape="bar"],
     .st-dock-orb[data-shape="bar"][data-custom-color="true"] {
-      width: calc(22px * var(--orb-scale, 1));
+      width: calc(16px * var(--orb-scale, 1));
       height: calc(38px * var(--orb-scale, 1));
       border-radius: 0;
       background: transparent !important;
@@ -2811,8 +2811,8 @@ export function renderItemEditor(sig) {
 export function getOrbDimensions() {
   const shape = state.appearance.orbShape || 'squircle';
   const scale = Math.max(0.75, Math.min(1.45, Number(state.appearance.orbScale) || 1));
-  if (shape === 'bar') return { w: Math.round(22 * scale), h: Math.round(38 * scale), margin: 0 };
-  if (shape === 'bookmark') return { w: Math.round(30 * scale), h: Math.round(38 * scale), margin: 0 };
+  if (shape === 'bar') return { w: Math.round(16 * scale), h: Math.round(38 * scale), margin: 0 };
+  if (shape === 'bookmark') return { w: Math.round(24 * scale), h: Math.round(38 * scale), margin: 0 };
   if (shape === 'circle') return { w: Math.round(48 * scale), h: Math.round(48 * scale), margin: 10 };
   return { w: Math.round(46 * scale), h: Math.round(46 * scale), margin: 10 };
 }
@@ -2832,8 +2832,18 @@ export function positionOrb() {
   const { vw, vh, offsetTop, offsetLeft } = getViewportSize();
   const { w, h, margin } = getOrbDimensions();
   const pos = getActiveOrbPosition();
-  const topMargin = 10;
-  const topPx = Math.max(topMargin, Math.min(vh - h - topMargin, Math.round(pos.topRatio * vh)));
+  let topMargin = 10;
+  try {
+    const topBarEl = doc.getElementById('top-settings-holder') || doc.getElementById('top-bar');
+    if (topBarEl && typeof topBarEl.getBoundingClientRect === 'function') {
+      const topBarRect = topBarEl.getBoundingClientRect();
+      const topBarBottom = Math.max(0, Math.round(topBarRect.bottom - offsetTop));
+      if (topBarBottom > 0) {
+        topMargin = Math.max(10, Math.min(Math.max(10, vh - h - 10), topBarBottom + 4));
+      }
+    }
+  } catch (_) {}
+  const topPx = Math.max(topMargin, Math.min(vh - h - 10, Math.round(pos.topRatio * vh)));
 
   dom.orbEl.style.top = `${offsetTop + topPx}px`;
   if (pos.side === 'left') {
@@ -2916,6 +2926,9 @@ export function scheduleIdleHide() {
 
 
 export function setPanelOpen(open) {
+  if (open && runtime.isPickMode) {
+    setPickMode(false);
+  }
   runtime.isOpen = open;
   dom.orbEl.classList.toggle('is-open', open);
   dom.panelEl.classList.toggle('is-open', open);
@@ -3287,7 +3300,9 @@ export function onPickHover(e) {
 }
 
 export function onPickSuppressEvent(e) {
-  if (!runtime.isPickMode && Date.now() > runtime.pickSuppressUntil) return;
+  if (!runtime.isPickMode) {
+    if (e.type !== 'click' || Date.now() > runtime.pickSuppressUntil) return;
+  }
   if (isEventInsideDock(e)) return;
   e.preventDefault();
   e.stopPropagation();
@@ -3298,9 +3313,6 @@ export function onPickSuppressEvent(e) {
 
 export function onPickPointerDown(e) {
   if (!runtime.isPickMode) {
-    if (Date.now() <= runtime.pickSuppressUntil && !isEventInsideDock(e)) {
-      onPickSuppressEvent(e);
-    }
     return;
   }
   if (isEventInsideDock(e)) return;
@@ -3310,7 +3322,7 @@ export function onPickPointerDown(e) {
   if (typeof e.stopImmediatePropagation === 'function') {
     e.stopImmediatePropagation();
   }
-  runtime.pickSuppressUntil = Date.now() + 420;
+  runtime.pickSuppressUntil = Date.now() + 180;
 
   const rawTarget = resolveComposedTarget(e);
   const releasedHit = hitTestReleasedElement(e.clientX, e.clientY);
@@ -3377,6 +3389,12 @@ export function setPickMode(active) {
       runtime.highlightedEl = null;
     }
     hostWin.removeEventListener('pointerover', onPickHover, true);
+    hostWin.removeEventListener('pointerdown', onPickPointerDown, true);
+    for (const evt of PICK_BLOCK_EVENTS) {
+      if (evt !== 'click') {
+        hostWin.removeEventListener(evt, onPickSuppressEvent, true);
+      }
+    }
     if (wasActive && pickedTotal > 0) {
       setManagedTimeout(() => {
         if (!runtime.isCleanedUp && !runtime.isPickMode) setPanelOpen(true);
@@ -3384,12 +3402,9 @@ export function setPickMode(active) {
     }
     setManagedTimeout(() => {
       if (!runtime.isPickMode) {
-        hostWin.removeEventListener('pointerdown', onPickPointerDown, true);
-        for (const evt of PICK_BLOCK_EVENTS) {
-          hostWin.removeEventListener(evt, onPickSuppressEvent, true);
-        }
+        hostWin.removeEventListener('click', onPickSuppressEvent, true);
       }
-    }, 450);
+    }, 180);
     scheduleIdleHide();
   }
 }
