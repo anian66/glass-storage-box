@@ -97,6 +97,18 @@ export const FORBIDDEN_ANCESTOR_SELECTOR = [
   '.capture-mode-overlay',
   '#capture-mode-overlay',
   '.captured-balls-container',
+  '#stm-float-capsule',
+  '.stm-float-capsule',
+  '.stm-float-popover',
+  '.stm-float-quick-jump',
+  '.stm-float-pick-banner',
+  '[id^="stm-"]',
+  '.stm-dialog',
+  '.stm-charlib-backdrop',
+  '.stm-cfl-backdrop',
+  '.stm-fs-editor-overlay',
+  '.stm-vibe-backdrop',
+  '[data-stm-clutter-hidden="1"]',
   '.swal2-container',
   '.popup',
   '.drawer-content',
@@ -125,7 +137,7 @@ export const FORBIDDEN_ANCESTOR_SELECTOR = [
   '[data-st-dock-ignore="true"]',
 ].join(',');
 
-export const EXCLUDED_TOKEN_RE = /(drawer-content|toast|toastr|swal|sweet-alert|banner|context-?menu|backdrop|inline-?edit|local-?edit|partial-?edit|le-block|mes_text|mes_block|resize-handle|page-nav|edge-panel-root|capture-mode-overlay|captured-balls-container|streaming-display|tauritavern-perf-hud|tt-embedded-runtime|tt-startup-|app-use-cursor|st-chatu8-click-trigger|st-chatu8-popup-overlay|st-chatu8-position-modal|st-chatu8-summary-overlay|st-chatu8-placeholder-menu|st-chatu8-tag-actions-menu|st-chatu8-image-process-menu)/i;
+export const EXCLUDED_TOKEN_RE = /(drawer-content|toast|toastr|swal|sweet-alert|banner|context-?menu|backdrop|inline-?edit|local-?edit|partial-?edit|le-block|mes_text|mes_block|resize-handle|page-nav|edge-panel-root|capture-mode-overlay|captured-balls-container|stm-float-capsule|stm-float-popover|stm-float-quick-jump|stm-float-pick-banner|(?:^|\s)stm-[a-z0-9_-]+|streaming-display|tauritavern-perf-hud|tt-embedded-runtime|tt-startup-|app-use-cursor|st-chatu8-click-trigger|st-chatu8-popup-overlay|st-chatu8-position-modal|st-chatu8-summary-overlay|st-chatu8-placeholder-menu|st-chatu8-tag-actions-menu|st-chatu8-image-process-menu)/i;
 
 export const ACTION_BTN_TEXT_RE = /^(×|✕|✖|x|close|关闭|取消|确认|保存|确定|ok|cancel)$/i;
 
@@ -167,7 +179,7 @@ export const NON_DOCK_PANEL_HOST_IDS = new Set([
   'wb-all-worldbooks-panel',
   'wb-frequent-entries-panel',
 ]);
-const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove)|delete_oai_preset|delete_preset|openai_preset|settings_preset|dialogue_popup|persona-management-button|extensions-settings-button|user-settings-button|sys-settings-button|ai-config-button|WI-SP-button|backgrounds-button|rightNavHolder|leftNavHolder|options_button|extensionsMenuButton|send_but)|\.(wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)|st-chatu8-click-trigger-(overlay|bubble|button)|st-chatu8-popup-overlay|preset_delete|fa-trash-can|fa-trash)\b|data-preset-manager/i;
+const NON_DOCK_LEGACY_SIG_RE = /#(worldbook-switcher-|wb-(all-worldbooks|frequent-entries|switch-to-full|simple-close|mobile-|worldbook-pin|frequent-pin|frequent-remove)|stm-float-(capsule|popover|quick-jump|pick-banner)|delete_oai_preset|delete_preset|openai_preset|settings_preset|dialogue_popup|persona-management-button|extensions-settings-button|user-settings-button|sys-settings-button|ai-config-button|WI-SP-button|backgrounds-button|rightNavHolder|leftNavHolder|options_button|extensionsMenuButton|send_but)|\.(wb-mobile-(tab|worldbook-pin|frequent-pin|frequent-remove)|stm-float-(capsule|popover|quick-jump|pick-banner)|st-chatu8-click-trigger-(overlay|bubble|button)|st-chatu8-popup-overlay|preset_delete|fa-trash-can|fa-trash)\b|data-preset-manager/i;
 
 export function isInsideNonDockPanelHost(el) {
   if (!el || el.nodeType !== 1) return false;
@@ -265,6 +277,16 @@ export function extractElementImgToken(el) {
   }
 }
 
+export function normalizeFloatingTextToken(raw) {
+  return String(raw || '')
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
+    .replace(/v?\d+\.\d+(?:\.\d+)*/gi, ' ')
+    .trim()
+    .replace(/^\d+\s*(?=[\u4e00-\u9fffA-Za-z])/, '')
+    .replace(/\s+/g, '')
+    .slice(0, 12);
+}
+
 export function buildBallFingerprint(el, sig, hostId = '', sourceType = 'extension') {
   if (!el || el.nodeType !== 1) return null;
   const scriptId = el.getAttribute('script_id') || el.closest?.('[script_id]')?.getAttribute?.('script_id') || '';
@@ -275,7 +297,11 @@ export function buildBallFingerprint(el, sig, hostId = '', sourceType = 'extensi
   const stableClasses = classes.filter((c) => !GENERIC_UTILITY_CLASS_RE.test(c)).slice(0, 3);
   const chosenClasses = stableClasses.length > 0 ? stableClasses : classes.slice(0, 3);
   const classSelector = chosenClasses.length > 0 ? `.${chosenClasses.map(cssEscapeSimple).join('.')}` : '';
-  const title = (el.getAttribute('title') || el.getAttribute('aria-label') || (el.textContent || '').trim().slice(0, 24) || '').trim();
+  const rawTitleAttr = (el.getAttribute('title') || el.getAttribute('aria-label') || el.dataset?.name || el.dataset?.title || '').trim();
+  const preset = detectFunctionalPreset(el, hostId) || '';
+  const rawText = preset === 'music' && !rawTitleAttr ? '' : (el.textContent || '').trim().slice(0, 24);
+  const title = (rawTitleAttr || rawText || '').trim();
+  const normText = normalizeFloatingTextToken(rawTitleAttr || rawText);
   const imgToken = extractElementImgToken(el);
   return {
     sig,
@@ -285,6 +311,8 @@ export function buildBallFingerprint(el, sig, hostId = '', sourceType = 'extensi
     classes: chosenClasses,
     classSelector,
     title,
+    normText,
+    preset,
     imgToken,
     hostId: hostId || '',
     sourceType: sourceType || 'extension',
@@ -393,6 +421,41 @@ export function findElementByFingerprint(fp) {
     } catch (_) {}
   }
 
+  // 6.5 纯内联样式 / 无 ID 无类名脚本悬浮球兜底（如「预设快照」「0 狸猫机」「音乐灵动岛」动态计数/歌名漂移恢复）
+  if (!fp.hostId) {
+    try {
+      const fpNorm = fp.normText || normalizeFloatingTextToken(fp.title || '');
+      const pool = new Set([
+        ...Array.from(doc.body?.children || []),
+        ...Array.from(doc.getElementById?.('sheld')?.children || []),
+        ...Array.from(doc.getElementById?.('movingDivs')?.children || []),
+        ...(doc.querySelectorAll ? Array.from(doc.querySelectorAll('[style*="fixed" i]')).slice(0, 48) : []),
+      ]);
+      let checked = 0;
+      for (const cand of pool) {
+        if (++checked > 64) break;
+        if (!cand || cand.nodeType !== 1 || cand.id === ROOT_ID || isHardForbiddenZone(cand) || isElParked(cand)) continue;
+        if (fp.tag && cand.tagName.toLowerCase() !== fp.tag) continue;
+        const cs = hostWin.getComputedStyle(cand);
+        if (!cs || cs.display === 'none') continue;
+        const inMovingDivs = Boolean(cand.parentElement && cand.parentElement.id === 'movingDivs');
+        const isFixed = cs.position === 'fixed' || cs.position === 'sticky' || inMovingDivs || (cand.parentElement && hostWin.getComputedStyle(cand.parentElement)?.position === 'fixed');
+        if (!isFixed) continue;
+        const r = cand.getBoundingClientRect();
+        if (r.width < 16 || r.height < 16 || r.width > 380 || r.height > 200) continue;
+        if (getElementSignature(cand) === fp.sig) return cand;
+        if (fp.imgToken && extractElementImgToken(cand) === fp.imgToken) return cand;
+        if (fp.preset === 'music' && detectFunctionalPreset(cand) === 'music') return cand;
+        if (fpNorm && fpNorm.length >= 2) {
+          const candNorm = normalizeFloatingTextToken(cand.getAttribute('title') || cand.getAttribute('aria-label') || cand.textContent || '');
+          if (candNorm && (candNorm === fpNorm || (fpNorm.length >= 3 && candNorm.includes(fpNorm)))) {
+            return cand;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   // 7. 无 ID 的 Shadow DOM 宿主兜底遍历
   try {
     for (const child of Array.from(doc.body?.children || [])) {
@@ -409,12 +472,17 @@ export function findElementByFingerprint(fp) {
 export function isSavedBallCoveredByDocked(sig, fp) {
   const existing = dockedItems.get(sig);
   if (existing && isDockedElementAlive(existing.el)) return true;
-  if (!fp || dockedItems.size === 0) return false;
+  if (!fp) return false;
   const fpId = typeof fp.elementId === 'string' ? fp.elementId : '';
   let fpEl = null;
   if (fpId) {
     try { fpEl = doc.getElementById(fpId); } catch (_) { fpEl = null; }
   }
+  // 若该悬浮球当前正由 SillyTavern 伴侣 (st-mate) 收纳仓托管隐藏，主动礼让且不误报缺失
+  if (fpEl && fpEl.isConnected && fpEl.dataset?.stmClutterHidden === '1') {
+    return true;
+  }
+  if (dockedItems.size === 0) return false;
   for (const item of dockedItems.values()) {
     const el = item?.el;
     if (!el || !el.isConnected) continue;
@@ -685,8 +753,11 @@ export function getElementSignature(el, hostId = '') {
       const src = img.getAttribute('src');
       const token = src.startsWith('data:') ? src.slice(0, 42) : src.split('/').pop().slice(0, 32);
       parts.push(`[img=${token}]`);
+    } else if (!title && detectFunctionalPreset(el, hostId) === 'music') {
+      // 音乐播放器文本随歌名、歌词与 0:51 进度秒表每秒变化，固定使用功能标识防止签名漂移掉出收纳盒
+      parts.push('[preset=music]');
     } else {
-      const txt = (el.textContent || '').trim().replace(/\s+/g, '').slice(0, 10);
+      const txt = normalizeFloatingTextToken(el.textContent || '').slice(0, 10);
       if (txt) parts.push(`[txt=${txt}]`);
     }
   }

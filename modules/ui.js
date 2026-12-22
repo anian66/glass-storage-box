@@ -343,6 +343,7 @@ export function injectStyles() {
     }
     .st-dock-orb:active { cursor: grabbing; transform: scale(0.94); }
     .st-dock-orb[data-modal-yield="true"] { pointer-events: none !important; opacity: 0.16 !important; }
+    .st-dock-orb[data-stm-reading-hide="true"] { pointer-events: none !important; opacity: 0 !important; }
     .st-dock-orb.is-dragging { transition: none !important; opacity: 0.95 !important; }
     .st-dock-orb.is-idle.side-right { transform: translateX(calc(22px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.62); border-radius: 16px 6px 6px 16px; }
     .st-dock-orb.is-idle.side-left { transform: translateX(calc(-22px * var(--orb-scale, 1))); opacity: calc(var(--orb-opacity, 0.86) * 0.62); border-radius: 6px 16px 16px 6px; }
@@ -1499,16 +1500,22 @@ export function buildUI() {
   dom.rootEl = doc.createElement('div');
   dom.rootEl.id = ROOT_ID;
   dom.rootEl.setAttribute('data-st-dock-ignore', 'true');
+  // 原生兼容 SillyTavern 伴侣 (st-mate) 的 isExcludedOverlaySubtree 协议，防止玻璃收纳盒自身被伴侣列为野生挂件或拖动误吸
+  dom.rootEl.setAttribute('data-rm-tool-menu', 'st-glass-dock');
 
   dom.orbEl = doc.createElement('button');
   dom.orbEl.type = 'button';
   dom.orbEl.className = `st-dock-orb side-${getActiveOrbPosition().side}`;
   dom.orbEl.dataset.shape = state.appearance.orbShape || 'squircle';
   dom.orbEl.setAttribute('aria-label', '打开玻璃收纳盒');
+  dom.orbEl.setAttribute('data-rm-tool-menu', 'st-glass-dock');
   renderOrbIcon();
 
   dom.panelEl = doc.createElement('div');
   dom.panelEl.className = 'st-dock-panel';
+  dom.panelEl.inert = true;
+  dom.panelEl.setAttribute('inert', '');
+  dom.panelEl.setAttribute('aria-hidden', 'true');
   dom.panelEl.innerHTML = `
     <div class="st-dock-header">
       <div class="st-dock-title-wrap">
@@ -2830,6 +2837,8 @@ export function schedulePositionOrb() {
 }
 
 const NATIVE_DODGE_CONTROL_SELECTOR = [
+  '#stm-float-capsule',
+  '.stm-float-capsule',
   '[data-preset-manager-delete]',
   '[data-preset-manager-update]',
   '[data-preset-manager-new]',
@@ -2883,53 +2892,83 @@ export function computeTopBarSafeMargin(offsetTop = 0, vh = 800, orbH = 46) {
   return Math.max(10, Math.min(Math.max(10, vh - orbH - 10), Math.round(maxBottom + 6)));
 }
 
+export function healStMateClutterResidueOnSelf() {
+  for (const selfEl of [dom.rootEl, dom.orbEl]) {
+    if (!selfEl) continue;
+    try {
+      if (selfEl.dataset?.stmClutterHidden === '1' || selfEl.dataset?.stmInlineHidden === '1') {
+        delete selfEl.dataset.stmClutterHidden;
+        delete selfEl.dataset.stmInlineHidden;
+        if (selfEl.style?.getPropertyValue?.('display') === 'none') {
+          selfEl.style.removeProperty('display');
+        }
+      }
+    } catch (_) {}
+  }
+}
+
 export function syncOrbNativeModalYield() {
   if (!dom.orbEl) return;
+  healStMateClutterResidueOnSelf();
+  const isStmPureReading = Boolean(doc.body?.classList?.contains?.('stm-pure-reading'));
+  if (isStmPureReading && !runtime.isOpen && !runtime.isPickMode) {
+    dom.orbEl.setAttribute('data-stm-reading-hide', 'true');
+  } else {
+    dom.orbEl.removeAttribute('data-stm-reading-hide');
+  }
+
   if (runtime.isOpen || runtime.isPickMode) {
     dom.orbEl.removeAttribute('data-modal-yield');
     return;
   }
-  let hasActiveModal = false;
-  try {
-    const modals = doc.querySelectorAll
-      ? Array.from(doc.querySelectorAll('dialog[open], #dialogue_popup, .popup, .swal2-container')).slice(0, 6)
-      : [];
-    for (const m of modals) {
-      if (!m || !m.isConnected) continue;
-      const cs = hostWin.getComputedStyle?.(m);
-      if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
-      const r = m.getBoundingClientRect?.();
-      if (r && r.width > 120 && r.height > 70) {
-        hasActiveModal = true;
-        break;
+  // 联动 SillyTavern 伴侣 (st-mate) 顶部工作台（如「连接站子」API/预设馆/世界书档案）展开态，自动半透让位不挡右上角「原生面板 ›」
+  let hasActiveModal = Boolean(doc.body?.classList?.contains?.('stm-dock-open'));
+  if (!hasActiveModal) {
+    try {
+      const modals = doc.querySelectorAll
+        ? Array.from(doc.querySelectorAll('dialog[open], #dialogue_popup, .popup, .swal2-container, .stm-charlib-backdrop, .stm-cfl-backdrop, .stm-fs-editor-overlay, .stm-float-popover:not([hidden])')).slice(0, 8)
+        : [];
+      for (const m of modals) {
+        if (!m || !m.isConnected || m.hidden) continue;
+        const cs = hostWin.getComputedStyle?.(m);
+        if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+        const r = m.getBoundingClientRect?.();
+        if (r && r.width > 120 && r.height > 70) {
+          hasActiveModal = true;
+          break;
+        }
       }
-    }
-  } catch (_) {}
+    } catch (_) {}
+  }
   if (hasActiveModal) dom.orbEl.setAttribute('data-modal-yield', 'true');
   else dom.orbEl.removeAttribute('data-modal-yield');
 }
 
-function dodgeOverlappingNativeControls(leftAbs, topAbs, w, h, minTopAbs, maxTopAbs) {
+export function dodgeOverlappingNativeControls(leftAbs, topAbs, w, h, minTopAbs, maxTopAbs) {
   let adjustedTop = topAbs;
   try {
     if (!doc.querySelectorAll) return adjustedTop;
-    const controls = Array.from(doc.querySelectorAll(NATIVE_DODGE_CONTROL_SELECTOR)).slice(0, 32);
-    for (let pass = 0; pass < 2; pass++) {
+    const controls = Array.from(doc.querySelectorAll(NATIVE_DODGE_CONTROL_SELECTOR)).slice(0, 36);
+    for (let pass = 0; pass < 3; pass++) {
       let shifted = false;
       const orbRight = leftAbs + w;
       const orbBottom = adjustedTop + h;
       for (const ctrl of controls) {
-        if (!ctrl || !ctrl.isConnected || typeof ctrl.getBoundingClientRect !== 'function') continue;
+        if (!ctrl || !ctrl.isConnected || ctrl.hidden || typeof ctrl.getBoundingClientRect !== 'function') continue;
         const cs = hostWin.getComputedStyle?.(ctrl);
         if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) continue;
+        const isStmCapsule = ctrl.id === 'stm-float-capsule' || Boolean(ctrl.classList?.contains?.('stm-float-capsule'));
+        const maxCtrlH = isStmCapsule ? 260 : 90;
         const r = ctrl.getBoundingClientRect();
-        if (!r || r.width < 8 || r.height < 8 || r.width > 180 || r.height > 90) continue;
-        // 水平与垂直均与悬浮球热区发生交集（含 4px 安全缓冲）
-        const hitX = Math.min(orbRight + 4, r.right) - Math.max(leftAbs - 4, r.left) > 0;
-        const hitY = Math.min(orbBottom + 4, r.bottom) - Math.max(adjustedTop - 4, r.top) > 0;
+        if (!r || r.width < 8 || r.height < 8 || r.width > 180 || r.height > maxCtrlH) continue;
+        const pad = isStmCapsule ? 8 : 4;
+        // 水平与垂直均与悬浮球热区发生交集（对伴侣悬浮胶囊留足 10px 间距上下并排不叠球）
+        const hitX = Math.min(orbRight + pad, r.right) - Math.max(leftAbs - pad, r.left) > 0;
+        const hitY = Math.min(orbBottom + pad, r.bottom) - Math.max(adjustedTop - pad, r.top) > 0;
         if (hitX && hitY) {
-          const downCandidate = Math.round(r.bottom + 8);
-          const upCandidate = Math.round(r.top - h - 8);
+          const gap = isStmCapsule ? 10 : 8;
+          const downCandidate = Math.round(r.bottom + gap);
+          const upCandidate = Math.round(r.top - h - gap);
           if (downCandidate <= maxTopAbs) {
             adjustedTop = downCandidate;
             shifted = true;
@@ -3053,6 +3092,14 @@ export function setPanelOpen(open) {
   runtime.isOpen = open;
   dom.orbEl.classList.toggle('is-open', open);
   dom.panelEl.classList.toggle('is-open', open);
+  dom.panelEl.inert = !open;
+  if (open) {
+    dom.panelEl.removeAttribute('inert');
+    dom.panelEl.removeAttribute('aria-hidden');
+  } else {
+    dom.panelEl.setAttribute('inert', '');
+    dom.panelEl.setAttribute('aria-hidden', 'true');
+  }
   if (open) {
     clearIdleHide();
     // 遵循 rememberOnlyMode 策略：仅恢复模式下点开面板不再触发全页盲扫与同步回流
@@ -3706,11 +3753,14 @@ export function bindUIEvents() {
     }, 200);
   };
   doc.addEventListener('click', onNativeDrawerOrModalSync, { capture: true, passive: true });
+  doc.addEventListener('pointerup', onNativeDrawerOrModalSync, { capture: true, passive: true });
   externalEventCleanups.push(() => {
     try { doc.removeEventListener('click', onNativeDrawerOrModalSync, true); } catch (_) {}
+    try { doc.removeEventListener('pointerup', onNativeDrawerOrModalSync, true); } catch (_) {}
   });
   doc.addEventListener('pointerdown', onTrackPointerType, { capture: true, passive: true });
-  doc.addEventListener('pointerdown', onOutsidePointerDown, false);
+  // 捕获阶段检测面板外部点击：点伴侣收纳球或任何阻止冒泡的外部挂件时自动收起本面板，避免双弹窗叠压
+  doc.addEventListener('pointerdown', onOutsidePointerDown, { capture: true, passive: true });
   doc.addEventListener('keydown', onKeyDown, false);
   hostWin.addEventListener('error', onDiagWinError, false);
   hostWin.addEventListener('unhandledrejection', onDiagRejection, false);
@@ -3735,7 +3785,8 @@ export function onKeyDown(e) {
 
 export function onOutsidePointerDown(e) {
   if (!runtime.isOpen || runtime.isPickMode) return;
-  if (e.target.closest && e.target.closest(`#${ROOT_ID}`)) return;
+  const el = e?.target?.nodeType === 1 ? e.target : e?.target?.parentElement;
+  if (el && el.closest && (el.closest(`#${ROOT_ID}`) || el.closest('#st-glass-dock-hub-overlay'))) return;
   setPanelOpen(false);
 }
 

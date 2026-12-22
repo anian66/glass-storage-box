@@ -518,9 +518,9 @@ export function runDiagnosticScan() {
           ownerLabel: owner.label,
           reason: '这个图标里面有好几个能点的地方，平时一般都能正常打开，只是偶尔可能点偏（比如点成关闭或静音）。',
           solution: reparentBlockReason
-            ? `如果平时点开都正常，直接忽略就行。当前节点不适合原生直移：${reparentBlockReason}。`
-            : '如果点开位置不对，可以一键切换为「原生直移」再测试；正常使用时无需处理。',
-          fixAction: reparentBlockReason ? null : 'switch-reparent',
+            ? `如果平时点开都正常，直接忽略就行。当前节点保持镜像代理：${reparentBlockReason}。`
+            : '如果平时点开都正常，直接忽略就行；如需调整可在单项编辑「✎」里手动切换模式。',
+          fixAction: null,
           snippet: JSON.stringify({
             sig,
             owner: owner.label,
@@ -591,6 +591,33 @@ export function runDiagnosticScan() {
     });
   }
 
+  const stMateCapsuleEl = (() => {
+    try {
+      return doc.getElementById?.('stm-float-capsule') || doc.querySelector?.('.stm-float-capsule') || null;
+    } catch (_) {
+      return null;
+    }
+  })();
+  if (stMateCapsuleEl) {
+    issues.push({
+      severity: 'info',
+      code: 'INFO_STMATE_COEXIST_READY',
+      title: '已自动开启与「SillyTavern 伴侣 (st-mate)」双开协同兼容',
+      sig: '',
+      targetName: 'SillyTavern 伴侣 (st-mate)',
+      ownerLabel: '第三方扩展「SillyTavern 伴侣 (st-mate)」',
+      reason: '已建立双向防误吸与事件豁免握手：伴侣负责翻楼与输入框底栏收纳，玻璃收纳盒负责页面悬浮球收纳；同侧边缘已自动错位避让，展开伴侣工作台或纯享阅读时悬浮球会自动让位。',
+      solution: '无需卸载任一插件即可稳定共存；想把某个悬浮球转交给另一边时，在当前收纳盒点「移出 / 放出」即可自由流转。',
+      fixAction: null,
+      snippet: JSON.stringify({
+        coexistMode: 'st-mate-handshake-active',
+        capsuleHidden: Boolean(stMateCapsuleEl.hidden),
+        dockOpen: Boolean(doc.body?.classList?.contains?.('stm-dock-open')),
+        pureReading: Boolean(doc.body?.classList?.contains?.('stm-pure-reading')),
+      }, null, 2),
+    });
+  }
+
   const conflictBoxes = [];
   for (const sel of ['.edge-panel-root', '#capture-mode-overlay', '#st-dock-manager', '.floating-dock-root']) {
     try {
@@ -606,7 +633,7 @@ export function runDiagnosticScan() {
     issues.push({
       severity: 'warn',
       code: 'ERR_THIRD_PARTY_DOCK_CONFLICT',
-      title: `发现另一个收纳插件也在同时运行（${ownerStr}）`,
+      title: `发现另一个未适配收纳插件也在同时运行（${ownerStr}）`,
       sig: '',
       targetName: ownerStr,
       ownerLabel: conflictBoxes[0].owner,
@@ -714,6 +741,11 @@ function relocateOrbToSafePosition() {
   const leftPx = pos.side === 'left' ? (offsetLeft + margin) : (offsetLeft + Math.max(margin, vw - w - margin));
 
   const avoidRects = [];
+  try {
+    const stmCap = doc.getElementById?.('stm-float-capsule') || doc.querySelector?.('.stm-float-capsule');
+    const sr = stmCap && !stmCap.hidden ? stmCap.getBoundingClientRect?.() : null;
+    if (sr && sr.width >= 8 && sr.height >= 8) avoidRects.push(sr);
+  } catch (_) {}
   for (const ctrl of NATIVE_CRITICAL_CONTROLS) {
     try {
       const nodes = Array.from(doc.querySelectorAll(ctrl.selector)).slice(0, 3);
@@ -1390,7 +1422,8 @@ export function renderDiagnosticsPanelContent(targetEl = dom.diagViewEl, options
   const res = runDiagnosticScan();
   const errCount = res.issues.filter((i) => i.severity === 'error').length;
   const warnCount = res.issues.filter((i) => i.severity === 'warn').length;
-  const fixableIssues = res.issues.filter((i) => Boolean(i.fixAction));
+  // 顶部「一键自动修好」仅批量处理 error/warn 级真实故障，避免误批量清理仍在晚加载中的历史记忆指纹
+  const fixableIssues = res.issues.filter((i) => Boolean(i.fixAction) && i.severity !== 'info');
   const inv = res.inventorySummary || {};
   const probe = runtime.lastPointProbeResult;
   const iso = runtime.lastIsolationTest;

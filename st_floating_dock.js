@@ -1,5 +1,5 @@
 /**
- * 玻璃收纳盒 v3.0.8 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
+ * 玻璃收纳盒 v3.0.10 (SillyTavern 统一扩展与资源毛玻璃管理中心 — ES Modules 入口)
  * 适用环境：SillyTavern 原生扩展（支持 ES Modules 原生加载）
  * 模块结构：
  *  - ./modules/state.js       : 宿主环境、持久化配置、IndexedDB 图标库与共享运行时状态
@@ -12,6 +12,7 @@ import {
   hostWin,
   doc,
   myFrame,
+  SCRIPT_VERSION,
   ROOT_ID,
   SHADOW_STYLE_ATTR,
   state,
@@ -162,6 +163,7 @@ export function cleanup() {
   }
 
   doc.removeEventListener('pointerdown', onTrackPointerType, true);
+  doc.removeEventListener('pointerdown', onOutsidePointerDown, true);
   doc.removeEventListener('pointerdown', onOutsidePointerDown);
   doc.removeEventListener('keydown', onKeyDown);
   hostWin.removeEventListener('error', onDiagWinError);
@@ -227,6 +229,15 @@ export function init() {
   runtime.preHidePrunedAfterTimeout = false;
 
   hydrateStateFromScriptVars();
+  // 升级自愈：清理旧版本被诊断一键修复误写入的强制原生直移标记，并在首次启动窗口自动收回散落在屏幕中间的漏收悬浮球
+  const needsVersionHeal = state.lastHealVersion !== SCRIPT_VERSION;
+  if (needsVersionHeal && state.itemModes && typeof state.itemModes === 'object') {
+    for (const k of Object.keys(state.itemModes)) {
+      if (state.itemModes[k] === 'reparent') {
+        delete state.itemModes[k];
+      }
+    }
+  }
   saveState(false);
   updatePreHideStyles();
   clearStaleParkedMarkers();
@@ -235,14 +246,15 @@ export function init() {
   ensureExpandedResizeObserver();
   hydrateAndMigrateIconsFromIdb();
 
-  const shouldAutoDiscover = () => state.rememberOnlyMode === false || !state.hasCompletedFirstScan;
+  const shouldAutoDiscover = () =>
+    state.rememberOnlyMode === false || !state.hasCompletedFirstScan || state.lastHealVersion !== SCRIPT_VERSION;
 
   // 0ms 优先精准恢复「已记住的指纹」（O(N) 直查，不触发整页盲扫）
   restoreRememberedBalls({ force: true });
 
   if (shouldAutoDiscover()) {
     scanFloatingElements();
-    if (dockedItems.size > 0) {
+    if (dockedItems.size > 0 && state.lastHealVersion === SCRIPT_VERSION) {
       state.hasCompletedFirstScan = true;
       saveState();
     }
@@ -257,7 +269,11 @@ export function init() {
       }
       if (shouldAutoDiscover()) {
         scanFloatingElements();
-        if (ms >= 6000 || dockedItems.size > 0) {
+        if (ms >= 2800) {
+          state.hasCompletedFirstScan = true;
+          state.lastHealVersion = SCRIPT_VERSION;
+          saveState();
+        } else if (dockedItems.size > 0 && state.lastHealVersion === SCRIPT_VERSION) {
           state.hasCompletedFirstScan = true;
           saveState();
         }
@@ -607,6 +623,15 @@ export function init() {
 
   runtime.bodyObserver = new MutationObserver(onTopMutation);
   runtime.bodyObserver.observe(doc.body, { childList: true, subtree: false });
+
+  // 实时响应 SillyTavern 伴侣 (st-mate) 在 body 上切换 stm-dock-open（顶部工作台）与 stm-pure-reading（纯享阅读）状态
+  try {
+    const bodyClassObs = new MutationObserver(() => {
+      if (!runtime.isCleanedUp) schedulePositionOrb();
+    });
+    bodyClassObs.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+    extraObservers.add(bodyClassObs);
+  } catch (_) {}
 
   runtime.htmlObserver = new MutationObserver(onTopMutation);
   runtime.htmlObserver.observe(doc.documentElement, { childList: true, subtree: false });

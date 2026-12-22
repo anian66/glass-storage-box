@@ -139,10 +139,26 @@ export function setManagedTimeout(fn, delay) {
   return id;
 }
 
-export const SCRIPT_VERSION = '3.0.8';
+export const SCRIPT_VERSION = '3.0.10';
 export const LEGACY_HOTPATCH_KEY = 'st_glass_storage_box_hotpatch_v1';
 export const DEFAULT_UPDATE_SOURCE = 'anian66/glass-storage-box'; // 可填 GitHub 仓库（如 "用户名/仓库名"）或 manifest.json 直链
 export const BUILTIN_CHANGELOG = [
+  {
+    version: '3.0.10',
+    date: '2026-12-22',
+    items: [
+      '新增：深度兼容 SillyTavern 伴侣 (st-mate)，接入原生防误吸与合成点击豁免协议，双向分管悬浮球与底栏翻楼且支持移出自由流转。',
+      '修复：同侧边缘自动与伴侣悬浮胶囊错位避让不叠球，并联动伴侣顶部工作台、收纳仓弹窗及纯享阅读模式自动让位放行点击。',
+    ],
+  },
+  {
+    version: '3.0.9',
+    date: '2026-12-22',
+    items: [
+      '修复：悬浮球默认采用零位移镜像停泊并启用面板与停泊节点 inert 触控隔离，根治悬浮球坐标篡改乱飞与后台穿透误触自动放歌。',
+      '修复：音乐胶囊点击避开播放/切歌/歌词子键、防进度动画熔断脱管，稳定动态计数指纹并兼容伴侣收纳仓共存防抢球。',
+    ],
+  },
   {
     version: '3.0.8',
     date: '2026-12-22',
@@ -601,6 +617,11 @@ export const EXCLUDED_IDS = new Set([
   'extensions_settings',
   'extensions_settings2',
   'capture-mode-overlay',
+  'stm-float-capsule',
+  'stm-float-popover',
+  'stm-float-quick-jump',
+  'stm-float-pick-banner',
+  'stm-settings-dialog',
   'tt-embedded-runtime-iframe-parking-lot',
   'tauritavern-perf-hud',
   'tt-startup-status-overlay',
@@ -662,6 +683,7 @@ export const defaultState = {
   customIcons: {},
   rememberOnlyMode: true,
   hasCompletedFirstScan: false,
+  lastHealVersion: '',
   savedBalls: {},
   itemModes: {},
   legacySigToId: {},
@@ -1005,6 +1027,7 @@ export function normalizeLoadedState(p) {
       customIcons: sanitizePlainRecord(p.customIcons),
       rememberOnlyMode: typeof p.rememberOnlyMode === 'boolean' ? p.rememberOnlyMode : true,
       hasCompletedFirstScan: Boolean(p.hasCompletedFirstScan || cleanOrder.length > 0 || Object.keys(cleanSavedBalls).length > 0),
+      lastHealVersion: typeof p.lastHealVersion === 'string' ? p.lastHealVersion.slice(0, 24) : '',
       savedBalls: cleanSavedBalls,
       itemModes: sanitizePlainRecord(p.itemModes),
       legacySigToId: sanitizePlainRecord(p.legacySigToId, 500),
@@ -1071,7 +1094,7 @@ export function updatePreHideStyles({ onlyDocked = false } = {}) {
       (doc.head || doc.documentElement).appendChild(dom.preHideStyleEl);
     }
     const selectors = Array.from(knownIds).map((id) => `#${id}:not([data-st-dock-open="1"]):not([data-st-dock-reparented="1"])`).join(',\n');
-    dom.preHideStyleEl.textContent = `${selectors} { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; }`;
+    dom.preHideStyleEl.textContent = `${selectors} { clip-path: inset(100%) !important; -webkit-clip-path: inset(100%) !important; pointer-events: none !important; }`;
   } catch (_) {}
 }
 

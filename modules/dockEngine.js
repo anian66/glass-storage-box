@@ -58,35 +58,43 @@ const switchSubView = (...args) => invokeAction('ui:switchSubView', ...args);
 const applyFolderFilter = (...args) => invokeAction('ui:applyFolderFilter', ...args);
 const schedulePositionOrb = (...args) => invokeAction('ui:schedulePositionOrb', ...args);
 
+export function shouldAutoUnparkExpandedItem(item, el, now = Date.now()) {
+  if (!el || !el.isConnected || !isElementExpandedPanel(el)) return false;
+  // 用户刚在盒内点击触发过该项：立即放行一切合法展开面板或竖向菜单
+  if (item?.userTriggeredUntil && now <= item.userTriggeredUntil) return true;
+  // 未经用户点击的后台自发尺寸变动（如音乐灵动岛跳歌词、未读角标动画）：仅在确实弹出大型独立窗口时才自动解除停泊，防止悬浮球自己蹿出屏幕
+  const isMusicOrIsland = Boolean(item?.autoPreset === 'music' || item?.isIsland);
+  const minW = isMusicOrIsland ? 245 : 210;
+  const minH = isMusicOrIsland ? 205 : 170;
+  try {
+    const r = el.getBoundingClientRect();
+    if (r.width > minW && r.height > minH) return true;
+    if (el.children && el.children.length > 0) {
+      const limit = Math.min(el.children.length, 16);
+      for (let i = 0; i < limit; i++) {
+        const ch = el.children[i];
+        if (!ch || ch.nodeType !== 1 || ch.hidden || ch.style?.display === 'none') continue;
+        const cr = ch.getBoundingClientRect();
+        if (cr.width > minW && cr.height > minH) {
+          const cs = hostWin.getComputedStyle(ch);
+          if (cs && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) !== 0) {
+            return true;
+          }
+        }
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
 export function watchDockedElementStyle(el) {
   if (!el || el.nodeType !== 1 || elementStyleObservers.has(el)) return;
   try {
     let winStart = 0;
-    let hitCount = 0;
+    let writeCount = 0;
     let rafScheduled = false;
     const obs = new MutationObserver(() => {
       if (runtime.isCleanedUp || !el.isConnected || runtime.isDiagOpen) return;
-      const now = Date.now();
-      if (now - winStart > 500) {
-        winStart = now;
-        hitCount = 1;
-      } else {
-        hitCount++;
-        if (hitCount > 12) {
-          // 频率熔断：防止与第三方插件的 MutationObserver / 滚动样式写入陷入死循环卡死页面
-          try { obs.disconnect(); } catch (_) {}
-          elementStyleObservers.delete(el);
-          const sig = el.dataset?.stDockSig || el.id || el.tagName;
-          recordDiagError(
-            'ERR_STYLE_OBSERVER_LOOP',
-            'watchDockedElementStyle',
-            `检测到「${sig}」高频修改样式（500ms 内 >12 次），已自动熔断样式守护防止页面卡死`,
-            null,
-            { sig, tag: el.tagName, id: el.id || '' }
-          );
-          return;
-        }
-      }
       if (rafScheduled) return;
       rafScheduled = true;
       hostWin.requestAnimationFrame(() => {
@@ -95,31 +103,67 @@ export function watchDockedElementStyle(el) {
         const sig = el.dataset?.stDockSig;
         const item = sig ? dockedItems.get(sig) : null;
         if (!item || item.el !== el || item.expandedOpen || item.isDispatchingClick) return;
-        // 展开检测在 rAF 异步执行，避免在 MutationObserver 微任务中触发同步回流；内部写入后立即 takeRecords() 消除自激
-        if (isElementExpandedPanel(el)) {
+        const now = Date.now();
+        // 展开检测在 rAF 异步执行，且过滤未经用户点击的音乐歌词条/小气泡抖动
+        if (shouldAutoUnparkExpandedItem(item, el, now)) {
           item.expandedOpen = true;
           item.collapseMissCount = 0;
-          item.expandGraceUntil = Date.now() + 900;
+          item.expandGraceUntil = now + 900;
           unparkEl(el);
           try { obs.takeRecords(); } catch (_) {}
           return;
         }
         const curClip = el.style?.getPropertyValue?.('clip-path') || '';
         const curPrio = el.style?.getPropertyPriority?.('clip-path') || '';
-        if (curClip !== 'inset(100%)' || curPrio !== 'important' || el.getAttribute('data-st-dock-parked') !== '1') {
-          el.removeAttribute('data-st-dock-open');
-          el.classList.add('st-dock-parked');
-          el.setAttribute('data-st-dock-parked', '1');
-          try {
-            el.style.setProperty('clip-path', 'inset(100%)', 'important');
-            el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
-            el.style.setProperty('pointer-events', 'none', 'important');
-          } catch (_) {}
-          try { obs.takeRecords(); } catch (_) {}
+        const curPe = el.style?.getPropertyValue?.('pointer-events') || '';
+        const curPePrio = el.style?.getPropertyPriority?.('pointer-events') || '';
+        const needsReparkWrite =
+          curClip !== 'inset(100%)' ||
+          curPrio !== 'important' ||
+          curPe !== 'none' ||
+          curPePrio !== 'important' ||
+          el.getAttribute('data-st-dock-parked') !== '1' ||
+          !el.inert;
+        // 仅在真正需要回写停泊样式时才计入互搏熔断阈值：音乐播放器内部每秒更新进度条/歌词变量不会误触发熔断脱管
+        if (!needsReparkWrite) return;
+
+        if (now - winStart > 500) {
+          winStart = now;
+          writeCount = 1;
+        } else if (++writeCount > 12) {
+          try { obs.disconnect(); } catch (_) {}
+          elementStyleObservers.delete(el);
+          const errSig = sig || el.id || el.tagName;
+          recordDiagError(
+            'ERR_STYLE_OBSERVER_LOOP',
+            'watchDockedElementStyle',
+            `检测到「${errSig}」高频强改根样式（500ms 内互搏 >12 次），已短暂冷却并将在 1.8s 后自动恢复停泊守护`,
+            null,
+            { sig: errSig, tag: el.tagName, id: el.id || '' }
+          );
+          setManagedTimeout(() => {
+            if (runtime.isCleanedUp || !el.isConnected) return;
+            const latestItem = sig ? dockedItems.get(sig) : null;
+            if (latestItem && latestItem.el === el && latestItem.dockMode === 'mirror' && !latestItem.expandedOpen) {
+              parkEl(el);
+            }
+          }, 1800);
+          return;
         }
+
+        el.removeAttribute('data-st-dock-open');
+        el.classList.add('st-dock-parked');
+        el.setAttribute('data-st-dock-parked', '1');
+        applyParkedInteractivityLock(el);
+        try {
+          el.style.setProperty('clip-path', 'inset(100%)', 'important');
+          el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
+          el.style.setProperty('pointer-events', 'none', 'important');
+        } catch (_) {}
+        try { obs.takeRecords(); } catch (_) {}
       });
     });
-    obs.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'data-st-dock-parked'] });
+    obs.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'data-st-dock-parked', 'inert', 'aria-hidden'] });
     elementStyleObservers.set(el, obs);
   } catch (_) {}
 }
@@ -162,6 +206,53 @@ export function watchDockedContainer(el) {
 
 const savedInlineClipMap = new WeakMap();
 
+function applyParkedInteractivityLock(el) {
+  if (!el || el.nodeType !== 1) return;
+  try {
+    // inert 可在浏览器引擎层彻底封死整个子树（含内联 pointer-events:auto !important 的音乐播放子按钮）的幽灵触控穿透
+    el.inert = true;
+    el.setAttribute('inert', '');
+    el.setAttribute('data-st-dock-inert', '1');
+    // aria-hidden="true" 同步标记已隐藏状态，并让伴侣收纳仓等第三方收纳器自动跳过已被本盒接管的节点
+    el.setAttribute('aria-hidden', 'true');
+    el.setAttribute('data-st-dock-aria-hidden', '1');
+  } catch (_) {}
+}
+
+function clearOwnStmClickingFlag(el) {
+  if (!el || el.nodeType !== 1) return;
+  try {
+    if (el.getAttribute('data-st-dock-stm-click') === '1') {
+      el.removeAttribute('data-st-dock-stm-click');
+      if (el.dataset && el.dataset.stmClicking === '1') {
+        delete el.dataset.stmClicking;
+      } else {
+        el.removeAttribute('data-stm-clicking');
+      }
+    }
+  } catch (_) {}
+}
+
+function restoreParkedInteractivityLock(el, prev = null) {
+  if (!el || el.nodeType !== 1) return;
+  try {
+    el.removeAttribute('data-st-dock-inert');
+    if (prev && prev.hadInert) {
+      el.inert = true;
+      el.setAttribute('inert', '');
+    } else {
+      el.inert = false;
+      el.removeAttribute('inert');
+    }
+    el.removeAttribute('data-st-dock-aria-hidden');
+    if (prev && typeof prev.ariaHidden === 'string') {
+      el.setAttribute('aria-hidden', prev.ariaHidden);
+    } else {
+      el.removeAttribute('aria-hidden');
+    }
+  } catch (_) {}
+}
+
 export function parkEl(el) {
   if (!el || el.nodeType !== 1) return;
   ensureParkedStyleInRoot(el);
@@ -181,6 +272,8 @@ export function parkEl(el) {
       rawClip.trim() === 'inset(100%)' ||
       rawWkClip.trim() === 'inset(100%)';
     const isSelfDispatchOpacity = rawOp.trim() === '0' && rawOpPrio === 'important';
+    const isSelfInert = el.hasAttribute?.('data-st-dock-inert');
+    const isSelfAriaHidden = el.hasAttribute?.('data-st-dock-aria-hidden');
     savedInlineClipMap.set(el, {
       clip: isSelfParkedResidue && rawClip.trim() === 'inset(100%)' ? '' : rawClip,
       clipPrio: isSelfParkedResidue && rawClip.trim() === 'inset(100%)' ? '' : (el.style?.getPropertyPriority?.('clip-path') || ''),
@@ -190,13 +283,16 @@ export function parkEl(el) {
       pePrio: isSelfParkedResidue && rawPe.trim() === 'none' && rawPePrio === 'important' ? '' : rawPePrio,
       op: isSelfDispatchOpacity ? '' : rawOp,
       opPrio: isSelfDispatchOpacity ? '' : rawOpPrio,
+      hadInert: isSelfInert ? false : Boolean(el.inert || el.hasAttribute?.('inert')),
+      ariaHidden: isSelfAriaHidden ? null : (el.hasAttribute?.('aria-hidden') ? el.getAttribute('aria-hidden') : null),
     });
   }
   el.removeAttribute('data-st-dock-open');
   el.classList.add('st-dock-parked');
   el.setAttribute('data-st-dock-parked', '1');
+  applyParkedInteractivityLock(el);
   try {
-    // 内联 !important 优先级高于一切样式表规则（含 all: initial !important），同时禁用已隐藏原位的幽灵触控误触（不影响程序派发 dispatchEvent）
+    // 内联 !important 优先级高于一切样式表规则（含 all: initial !important），配合 inert 彻底杜绝原位幽灵触控穿透
     el.style.setProperty('clip-path', 'inset(100%)', 'important');
     el.style.setProperty('-webkit-clip-path', 'inset(100%)', 'important');
     el.style.setProperty('pointer-events', 'none', 'important');
@@ -212,6 +308,7 @@ export function unparkEl(el) {
   try {
     const prev = savedInlineClipMap.get(el);
     savedInlineClipMap.delete(el);
+    restoreParkedInteractivityLock(el, prev);
     if (prev && prev.clip) {
       el.style.setProperty('clip-path', prev.clip, prev.clipPrio);
     } else {
@@ -329,12 +426,14 @@ export function installDragNeutralizer(el) {
     if (e.type === 'dragstart') {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation?.();
       return;
     }
     if (pointerActive) {
       const pt = getPt(e);
-      if (Math.hypot(pt.x - downX, pt.y - downY) > 6) {
+      if (Math.hypot(pt.x - downX, pt.y - downY) > 4) {
         e.stopPropagation();
+        e.stopImmediatePropagation?.();
       }
     }
   };
@@ -349,9 +448,9 @@ export function installDragNeutralizer(el) {
   hostWin.addEventListener('touchcancel', onUp, true);
   hostWin.addEventListener('blur', onUp, false);
   el.addEventListener('dragstart', onBlockDrag, true);
-  el.addEventListener('mousemove', onBlockDrag, true);
-  el.addEventListener('touchmove', onBlockDrag, { capture: true, passive: true });
-  el.addEventListener('pointermove', onBlockDrag, true);
+  hostWin.addEventListener('mousemove', onBlockDrag, true);
+  hostWin.addEventListener('touchmove', onBlockDrag, { capture: true, passive: true });
+  hostWin.addEventListener('pointermove', onBlockDrag, true);
 
   dragNeutralizerMap.set(el, {
     hadDraggable,
@@ -366,9 +465,9 @@ export function installDragNeutralizer(el) {
       hostWin.removeEventListener('touchcancel', onUp, true);
       hostWin.removeEventListener('blur', onUp, false);
       el.removeEventListener('dragstart', onBlockDrag, true);
-      el.removeEventListener('mousemove', onBlockDrag, true);
-      el.removeEventListener('touchmove', onBlockDrag, true);
-      el.removeEventListener('pointermove', onBlockDrag, true);
+      hostWin.removeEventListener('mousemove', onBlockDrag, true);
+      hostWin.removeEventListener('touchmove', onBlockDrag, true);
+      hostWin.removeEventListener('pointermove', onBlockDrag, true);
       if (hadDraggable) {
         try {
           const jq = hostWin.$ || window.$;
@@ -466,6 +565,18 @@ export function getNativeReparentBlockReason(el, sig, hostId = '', isIsland = fa
   if (reparentTrippedSigs.has(sig) && userMode !== 'reparent') return '该节点曾触发搬移熔断，已被安全保护';
   if (userMode === 'mirror') return '当前已明确设置为镜像代理';
 
+  // Audio / 音乐悬浮挂件硬护栏（不可被旧配置或原生图标覆盖绕过，兼容暂停态 48x48 圆球与展开态歌词胶囊）：防止 DOM 搬移触发 <audio> 重载自播、歌词胶囊裁切及后台误触放歌
+  const idClsRaw = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`;
+  const detectedPreset = autoPreset || detectFunctionalPreset(el, hostId);
+  if (
+    detectedPreset === 'music' ||
+    el.tagName === 'AUDIO' ||
+    (el.querySelector && el.querySelector('audio')) ||
+    /(?:^|[\s_-])(rd-island\d*|rainday|music[-_]?player|audio[-_]?player|bgm[-_]?player)(?:$|[\s_-])/i.test(idClsRaw)
+  ) {
+    return '这是音乐/音频悬浮挂件，固定使用镜像代理以防止自动放歌与歌词裁切';
+  }
+
   const custom = state.customIcons && state.customIcons[sig];
   const hasCustomOverlayIcon =
     (custom && (custom.type === 'image' || custom.type === 'preset')) ||
@@ -492,22 +603,19 @@ export function getNativeReparentBlockReason(el, sig, hostId = '', isIsland = fa
   // 硬护栏（不可被用户模式绕过）：React / Vue / Svelte / Angular 等 VDOM 托管节点严禁直移，防止框架 removeChild 崩溃
   if (hasFrameworkVdomMarker(el)) return '节点由 React/Vue/Svelte 等前端框架管理，禁止原生直移';
 
-  // 自动模式额外保护：带 ID/类名的父容器可能提供必要的作用域 CSS；显式直移请求可绕过此软护栏。
+  // 自动模式下统一默认采用零位移镜像代理，防止第三方可拖拽悬浮球在 resize/触控时将网格坐标写入 localStorage 导致悬浮球乱飞；
+  // 仅当用户在单项编辑中显式指定「原生直移 (reparent)」时才执行 DOM 搬移。
   if (userMode !== 'reparent') {
-    const p = el.parentElement;
-    if (p && p !== doc.body && p !== doc.documentElement) {
-      if (p.id || (p.className && typeof p.className === 'string' && p.className.trim())) {
-        return '自动模式下，节点位于有独立样式作用域的父容器内';
-      }
-    }
+    return '自动模式下默认采用零位移镜像代理，保护原悬浮球边缘坐标不漂移';
   }
   return '';
 }
 
 export function shouldUseNativeReparent(el, sig, hostId = '', isIsland = false, autoPreset = null) {
-  const userMode = state.itemModes && state.itemModes[sig];
-  if (getNativeReparentBlockReason(el, sig, hostId, isIsland, autoPreset, userMode || 'auto')) return false;
-  return userMode === 'reparent' || userMode !== 'mirror';
+  const userMode = (state.itemModes && state.itemModes[sig]) || 'auto';
+  if (userMode !== 'reparent') return false;
+  if (getNativeReparentBlockReason(el, sig, hostId, isIsland, autoPreset, 'reparent')) return false;
+  return true;
 }
 
 export function mountNativeReparent(item) {
@@ -646,11 +754,32 @@ export function unmountNativeReparent(item) {
     runtime.isInternalReparenting = false;
   }
 
+  clampFloatingElementIntoViewport(el);
   if (stageEl) {
     stageEl.classList.remove('is-native-reparent');
   }
   nativeReparentMetaMap.delete(el);
   item.reparentRecord = null;
+}
+
+export function clampFloatingElementIntoViewport(el) {
+  if (!el || el.nodeType !== 1 || !el.isConnected) return;
+  try {
+    const cs = hostWin.getComputedStyle(el);
+    if (!cs || cs.position !== 'fixed') return;
+    const r = el.getBoundingClientRect();
+    if (!r || r.width < 8 || r.height < 8) return;
+    const vw = hostWin.innerWidth || 390;
+    const vh = hostWin.innerHeight || 844;
+    if (r.right < 8 || r.left > vw - 8 || r.bottom < 8 || r.top > vh - 8) {
+      const clampedLeft = Math.max(8, Math.min(vw - Math.round(r.width) - 8, Math.round(r.left)));
+      const clampedTop = Math.max(54, Math.min(vh - Math.round(r.height) - 12, Math.round(r.top)));
+      el.style.left = `${clampedLeft}px`;
+      el.style.top = `${clampedTop}px`;
+      el.style.right = 'auto';
+      el.style.bottom = 'auto';
+    }
+  } catch (_) {}
 }
 
 export function switchItemDockMode(item, targetMode) {
@@ -747,7 +876,9 @@ export function syncExpandedStateForItem(item, now = Date.now()) {
   if (!item || item.dockMode === 'reparent') return;
   const { el } = item;
   if (!el || !el.isConnected || item.isDispatchingClick) return;
-  const expanded = isElementExpandedPanel(el);
+  const expanded = item.expandedOpen
+    ? isElementExpandedPanel(el)
+    : shouldAutoUnparkExpandedItem(item, el, now);
   if (expanded) {
     item.collapseMissCount = 0;
     if (!item.expandedOpen) {
@@ -1179,6 +1310,21 @@ export function renderItemIcon(item) {
   }
 }
 
+const MEDIA_OR_AUX_CONTROL_RE = /(close|dismiss|hide|mute|unmute|remove|del|play|pause|resume|stop|prev|next|skip|forward|rewind|lyric|lrc|loop|repeat|shuffle|volume|vol|播放|暂停|上一曲|下一曲|上一首|下一首|切歌|歌词|静音|关闭|隐藏|^词$|×|✕|✖|▶|►|❚❚|⏸|⏯|⏮|⏭|⏹)/i;
+const EXPLICIT_OPEN_CONTROL_RE = /(?:^|[-_\s])(open|expand|fab|main|launcher|panel|menu|list|playlist|cover|disc|vinyl|打开|展开|面板|歌单|列表)(?:$|[-_\s])/i;
+
+function getControlHintText(node) {
+  if (!node || node.nodeType !== 1) return '';
+  return [
+    node.id || '',
+    typeof node.className === 'string' ? node.className : '',
+    node.getAttribute?.('aria-label') || '',
+    node.getAttribute?.('title') || '',
+    node.dataset?.action || '',
+    (node.textContent || '').trim().slice(0, 24),
+  ].join(' ');
+}
+
 export function resolveClickTarget(el) {
   if (!el) return el;
   let selfPointerNone = false;
@@ -1190,19 +1336,8 @@ export function resolveClickTarget(el) {
     } catch (_) {}
   }
   if (!selfPointerNone && (el.tagName === 'BUTTON' || el.tagName === 'A')) return el;
-  // 若容器自身可交互且已绑定显式点击回调或框架事件属性，直接触发容器本身，避免误点内部关闭/辅助小按钮
+  // 若容器自身可交互且已绑定显式点击回调或框架事件属性，直接触发容器本身，避免误点内部关闭/播放/切歌小按钮
   if (!selfPointerNone && (typeof el.onclick === 'function' || hasFrameworkClickProps(el))) return el;
-
-  const isSecondaryBtn = (cand, elArea) => {
-    try {
-      const r = cand.getBoundingClientRect();
-      const area = r.width * r.height;
-      const hint = `${cand.id || ''} ${typeof cand.className === 'string' ? cand.className : ''} ${cand.getAttribute?.('aria-label') || ''} ${cand.title || ''} ${(cand.textContent || '').trim()}`;
-      return elArea > 0 && area / elArea < 0.45 && /(close|dismiss|hide|mute|remove|del|×|✕|✖)/i.test(hint);
-    } catch (_) {
-      return false;
-    }
-  };
 
   let elArea = 1;
   try {
@@ -1210,29 +1345,65 @@ export function resolveClickTarget(el) {
     elArea = Math.max(1, er.width * er.height);
   } catch (_) {}
 
-  const innerBtn = el.querySelector?.('button:not([disabled]), a[href], [role="button"]');
-  if (innerBtn && isCandidateVisible(innerBtn) && !isSecondaryBtn(innerBtn, elArea)) {
-    return innerBtn;
+  const allInnerBtns = el.querySelectorAll
+    ? Array.from(el.querySelectorAll('button:not([disabled]), a[href], [role="button"]')).filter((b) => isCandidateVisible(b))
+    : [];
+  const isMusicWidget = detectFunctionalPreset(el) === 'music';
+  const isMultiBtnCapsule = isMusicWidget || allInnerBtns.length >= 2;
+
+  const isSecondaryBtn = (cand) => {
+    try {
+      const r = cand.getBoundingClientRect();
+      const area = r.width * r.height;
+      const ratio = elArea > 0 ? area / elArea : 1;
+      const hint = getControlHintText(cand);
+      if (ratio < 0.58 && MEDIA_OR_AUX_CONTROL_RE.test(hint)) return true;
+      // 音乐灵动岛或多按钮胶囊（内含无文字 SVG 播放三角键、切歌键、「词」键）：禁止盲点未声明 open/expand 的局部小按钮
+      if (isMultiBtnCapsule && !selfPointerNone && ratio < 0.52 && !EXPLICIT_OPEN_CONTROL_RE.test(hint)) {
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  if (allInnerBtns.length > 0) {
+    // 优先命中明确标识为打开/展开/主按钮的控件
+    const explicitOpenBtn = allInnerBtns.find((b) => EXPLICIT_OPEN_CONTROL_RE.test(getControlHintText(b)) && !MEDIA_OR_AUX_CONTROL_RE.test(getControlHintText(b)));
+    if (explicitOpenBtn) return explicitOpenBtn;
+
+    const safePrimaryBtn = allInnerBtns.find((b) => !isSecondaryBtn(b));
+    if (safePrimaryBtn) return safePrimaryBtn;
   }
 
-  // 兼容 DIV/SPAN 外壳型悬浮球（如 div#om-fab-main 内嵌 div#om-fab-main-btn）：下钻查找真实可点击子元素
+  // 兼容 DIV/SPAN 外壳型悬浮球（如 div#om-fab-main 内嵌 div#om-fab-main-btn，或音乐胶囊封面/歌名展开区）
   try {
     let selfCursorPointer = false;
     if (!selfPointerNone) {
       try { selfCursorPointer = hostWin.getComputedStyle(el)?.cursor === 'pointer'; } catch (_) {}
     }
-    const descendants = el.querySelectorAll ? Array.from(el.querySelectorAll('*')).slice(0, 24) : [];
+    const secondaryBtnSet = new Set(allInnerBtns.filter((b) => isSecondaryBtn(b)));
+    const isInsideSecondary = (node) => {
+      for (const sb of secondaryBtnSet) {
+        if (sb === node || (sb.contains && sb.contains(node))) return true;
+      }
+      return false;
+    };
+    const descendants = el.querySelectorAll ? Array.from(el.querySelectorAll('*')).slice(0, 28) : [];
     let bestCand = null;
     let bestScore = -1;
     for (const child of descendants) {
       if (!child || child.nodeType !== 1 || !isCandidateVisible(child)) continue;
-      if (isSecondaryBtn(child, elArea)) continue;
+      if (isInsideSecondary(child) || isSecondaryBtn(child)) continue;
       const ccs = hostWin.getComputedStyle(child);
       if (!ccs || ccs.pointerEvents === 'none') continue;
       let score = 0;
+      const hint = getControlHintText(child);
+      if (EXPLICIT_OPEN_CONTROL_RE.test(hint)) score += 6;
       if (typeof child.onclick === 'function' || hasFrameworkClickProps(child)) score += 6;
       const idCls = `${child.id || ''} ${typeof child.className === 'string' ? child.className : ''}`;
-      if (/(?:^|[-_])(btn|button|fab|trigger|toggle|open|handle|orb)(?:$|[-_])/i.test(idCls)) score += 4;
+      if (!isMultiBtnCapsule && /(?:^|[-_])(btn|button|fab|trigger|toggle|open|handle|orb)(?:$|[-_])/i.test(idCls)) score += 4;
       if (ccs.cursor === 'pointer' && (selfPointerNone || !selfCursorPointer)) score += 3;
       if (selfPointerNone) score += 2;
       if (score > bestScore && score >= 3) {
@@ -1250,6 +1421,36 @@ export function resolveClickTarget(el) {
     } catch (_) {}
   }
   return el;
+}
+
+export function pickSafeTriggerPoint(target, ownerEl = null) {
+  const rect = target.getBoundingClientRect();
+  const fallbackX = rect.left + rect.width / 2 || 20;
+  const fallbackY = rect.top + rect.height * 0.55 || 20;
+  if (!ownerEl || target !== ownerEl || !ownerEl.querySelectorAll || rect.width < 24 || rect.height < 16) {
+    return { cx: fallbackX, cy: fallbackY };
+  }
+  try {
+    const subBtns = Array.from(ownerEl.querySelectorAll('button, a[href], [role="button"]'))
+      .filter((b) => b !== ownerEl && isCandidateVisible(b))
+      .map((b) => b.getBoundingClientRect())
+      .filter((br) => br.width > 0 && br.height > 0 && (br.width * br.height) < (rect.width * rect.height * 0.55));
+    if (subBtns.length === 0) return { cx: fallbackX, cy: fallbackY };
+    const samples = [
+      [0.18, 0.5],
+      [0.5, 0.55],
+      [0.82, 0.5],
+      [0.34, 0.5],
+      [0.66, 0.5],
+    ];
+    for (const [rx, ry] of samples) {
+      const px = rect.left + rect.width * rx;
+      const py = rect.top + rect.height * ry;
+      const hitsSubBtn = subBtns.some((br) => px >= br.left - 2 && px <= br.right + 2 && py >= br.top - 2 && py <= br.bottom + 2);
+      if (!hitsSubBtn) return { cx: px, cy: py };
+    }
+  } catch (_) {}
+  return { cx: fallbackX, cy: fallbackY };
 }
 
 export function createTouchObj(target, cx, cy) {
@@ -1463,7 +1664,13 @@ export function dispatchTapSequence(target, cx, cy, ownerEl = null, pointerType 
 export function unlockPointerForDispatch(el) {
   const prevPe = savedInlineClipMap.get(el);
   try {
-    // 关键修复：必须同时移除 .st-dock-parked 与 data-st-dock-parked="1"，否则属性选择器 [data-st-dock-parked="1"] 仍会强制 pointer-events: none !important
+    // 与 SillyTavern 伴侣 (st-mate) 协同：标记 data-stm-clicking="1" 豁免伴侣全局 pointerdown 拖拽捕获，防止 pointerup 时被伴侣误判重隐
+    if (el.dataset && el.dataset.stmClicking !== '1') {
+      el.dataset.stmClicking = '1';
+      el.setAttribute('data-st-dock-stm-click', '1');
+    }
+    // 关键修复：必须同时解除 inert / aria-hidden / .st-dock-parked / data-st-dock-parked="1"，确保合成点击事件完整送达
+    restoreParkedInteractivityLock(el, prevPe);
     el.classList.remove('st-dock-parked');
     el.removeAttribute('data-st-dock-parked');
     el.setAttribute('data-st-dock-open', '1');
@@ -1491,15 +1698,16 @@ export function triggerOriginalElement(item, pointerType = '') {
   const expandedBefore = isElementExpandedPanel(el);
   let dispatchMeta = null;
 
+  item.userTriggeredUntil = Date.now() + 2600;
   item.isDispatchingClick = true;
   unlockPointerForDispatch(el);
 
   try {
     const beforeSleep = snapshotEdgeSleepState(el);
     target = resolveClickTarget(el);
-    const rect = target.getBoundingClientRect();
-    cx = rect.left + rect.width / 2 || 20;
-    cy = rect.top + rect.height * 0.55 || 20;
+    const safePt = pickSafeTriggerPoint(target, el);
+    cx = safePt.cx;
+    cy = safePt.cy;
 
     // 视频/Canvas 型悬浮球：事件必须派发到真正接收指针的画布，而不只是外层 DIV。
     // 画布上的事件会正常冒泡到外层容器，因此同时兼容监听在 canvas 与祖先节点上的插件。
@@ -1576,6 +1784,7 @@ export function triggerOriginalElement(item, pointerType = '') {
 
     const commitParkAfterDispatch = () => {
       item.isDispatchingClick = false;
+      clearOwnStmClickingFlag(el);
       if (runtime.isCleanedUp || !el.isConnected) return;
       restoreSavedInlineOpacity(el);
       if (!isStillMirrorDocked()) return;
@@ -1896,6 +2105,7 @@ export function dockElement(el, forceManual = false, meta = {}) {
       }
     }
 
+    item.userTriggeredUntil = Date.now() + 2600;
     // 原生直移模式：点击落在真实悬浮球内部时，100% 放行原生 isTrusted 冒泡至 document/body（兼容 $(document).on 事件委托插件）
     if (item.dockMode === 'reparent') {
       const hitNative = e.target === item.el || (item.el.contains && item.el.contains(e.target));
@@ -1905,8 +2115,8 @@ export function dockElement(el, forceManual = false, meta = {}) {
         e.preventDefault();
         try {
           const t = resolveClickTarget(item.el);
-          const r = t.getBoundingClientRect();
-          dispatchTapSequence(t, r.left + r.width / 2 || 20, r.top + r.height / 2 || 20, item.el, e.pointerType || runtime.lastUserPointerType);
+          const pt = pickSafeTriggerPoint(t, item.el);
+          dispatchTapSequence(t, pt.cx, pt.cy, item.el, e.pointerType || runtime.lastUserPointerType);
         } catch (err) {
           recordDiagError('ERR_REPARENT_FALLBACK_CLICK', 'slotEl.click', `直移槽位补发点击失败: ${sig}`, err, { sig });
         }
@@ -1968,6 +2178,7 @@ export function undockElement(sig, addToIgnore = false) {
   }
   if (el && el.isConnected) {
     if (isElParked(el)) unparkEl(el);
+    if (addToIgnore) clampFloatingElementIntoViewport(el);
     delete el.dataset.stDockSig;
   }
 
@@ -2042,14 +2253,14 @@ export function refreshAllIcons() {
 
 export function clearStaleParkedMarkers() {
   try {
-    doc.querySelectorAll('.st-dock-parked, [data-st-dock-parked]').forEach((n) => unparkEl(n));
+    doc.querySelectorAll('.st-dock-parked, [data-st-dock-parked], [data-st-dock-inert], [data-st-dock-aria-hidden]').forEach((n) => unparkEl(n));
     const topNodes = [
       ...Array.from(doc.body?.children || []),
       ...Array.from(doc.documentElement?.children || []),
     ];
     for (const n of topNodes) {
       if (n && n.shadowRoot) {
-        n.shadowRoot.querySelectorAll('.st-dock-parked, [data-st-dock-parked]').forEach((sn) => unparkEl(sn));
+        n.shadowRoot.querySelectorAll('.st-dock-parked, [data-st-dock-parked], [data-st-dock-inert], [data-st-dock-aria-hidden]').forEach((sn) => unparkEl(sn));
       }
     }
   } catch (_) {}

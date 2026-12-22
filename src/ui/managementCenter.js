@@ -429,6 +429,7 @@ export class ManagementCenterUI {
       this._overlayEl = this._doc.createElement('div');
       this._overlayEl.id = 'st-glass-dock-hub-overlay';
       this._overlayEl.setAttribute?.('data-st-dock-ignore', 'true');
+      this._overlayEl.setAttribute?.('data-rm-tool-menu', 'st-glass-dock');
       this._overlayEl.className = 'st-hub-overlay';
       this._overlayEl.hidden = true;
       this._overlayEl.addEventListener('click', (ev) => {

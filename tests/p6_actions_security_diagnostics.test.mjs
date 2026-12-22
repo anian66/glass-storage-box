@@ -441,6 +441,306 @@ test('预设删除垃圾桶 [data-preset-manager-delete] 与确认弹窗已纳�
   assert.ok(selectors.includes('#dialogue_popup_ok'), '必须包含删除确认弹窗确定按钮 #dialogue_popup_ok');
 });
 
+test('v3.0.9 回归：零位移镜像防悬浮球乱飞、inert 隔离防穿透自动放歌、音乐胶囊避开播放子键与动态计数指纹稳定', async () => {
+  // 构造轻量无依赖浏览器宿主桩，直接测试 modules/* 真实运行逻辑
+  function makeMockEl(tag = 'DIV', opts = {}) {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const classes = new Set((opts.className || '').split(/\s+/).filter(Boolean));
+    const styleMap = new Map();
+    const prioMap = new Map();
+    const children = [];
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      dataset: { ...(opts.dataset || {}) },
+      textContent: opts.textContent || '',
+      innerText: opts.textContent || '',
+      hidden: false,
+      inert: false,
+      isConnected: opts.isConnected !== false,
+      parentElement: opts.parentElement || null,
+      parentNode: opts.parentElement || null,
+      children,
+      childNodes: children,
+      _rect: opts.rect || { left: 320, top: 200, right: 368, bottom: 248, width: 48, height: 48 },
+      _computed: {
+        display: 'flex',
+        visibility: 'visible',
+        opacity: '1',
+        position: 'fixed',
+        pointerEvents: 'auto',
+        cursor: 'pointer',
+        ...(opts.computed || {}),
+      },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+      classList: {
+        add: (...cs) => cs.forEach((c) => c && classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        contains: (c) => classes.has(c),
+        toggle: (c, force) => {
+          const next = force === undefined ? !classes.has(c) : Boolean(force);
+          if (next) classes.add(c); else classes.delete(c);
+          return next;
+        },
+        [Symbol.iterator]: () => classes[Symbol.iterator](),
+      },
+      style: {
+        display: '',
+        visibility: '',
+        opacity: '',
+        setProperty(k, v, p = '') { styleMap.set(k, String(v)); prioMap.set(k, String(p || '')); },
+        getPropertyValue(k) { return styleMap.get(k) || ''; },
+        getPropertyPriority(k) { return prioMap.get(k) || ''; },
+        removeProperty(k) { styleMap.delete(k); prioMap.delete(k); },
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') el.id = String(v);
+        if (k === 'class') el.className = String(v);
+      },
+      getAttribute(k) {
+        if (k === 'id') return el.id || null;
+        if (k === 'class') return el.className || null;
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        if (k === 'id') return Boolean(el.id);
+        return attrs.has(k);
+      },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect() { return el._rect; },
+      appendChild(ch) {
+        ch.parentElement = el;
+        ch.parentNode = el;
+        if (!children.includes(ch)) children.push(ch);
+        return ch;
+      },
+      contains(target) {
+        if (target === el) return true;
+        return children.some((c) => c === target || (c.contains && c.contains(target)));
+      },
+      closest(sel) {
+        if (sel.includes('#stm-float-capsule') && (el.id === 'stm-float-capsule' || classes.has('stm-float-capsule'))) return el;
+        if (sel.includes('[data-stm-clutter-hidden="1"]') && attrs.get('data-stm-clutter-hidden') === '1') return el;
+        return null;
+      },
+      _html: '',
+      get innerHTML() { return el._html; },
+      set innerHTML(v) { el._html = String(v || ''); },
+      querySelector(sel) {
+        const hit = el.querySelectorAll(sel)[0] || null;
+        if (hit) return hit;
+        if (el._html) {
+          const stubs = (el._stubs ||= new Map());
+          if (!stubs.has(sel)) stubs.set(sel, makeMockEl('DIV'));
+          return stubs.get(sel);
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          for (const ch of node.children || []) {
+            if (sel.includes('audio') && ch.tagName === 'AUDIO') out.push(ch);
+            else if (sel.includes('button') && (ch.tagName === 'BUTTON' || ch.getAttribute('role') === 'button')) out.push(ch);
+            else if (sel === '*') out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      getRootNode() { return globalThis.document; },
+    };
+    return el;
+  }
+
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const bodyEl = makeMockEl('BODY');
+  const headEl = makeMockEl('HEAD');
+  const htmlEl = makeMockEl('HTML');
+  const mockDocument = {
+    readyState: 'complete',
+    body: bodyEl,
+    head: headEl,
+    documentElement: htmlEl,
+    hidden: false,
+    createElement: (t) => makeMockEl(t),
+    createElementNS: (_ns, t) => makeMockEl(t),
+    createTextNode: (txt) => ({ nodeType: 3, textContent: txt }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const mockWindow = {
+    document: mockDocument,
+    innerWidth: 390,
+    innerHeight: 844,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    getComputedStyle: (n) => n?._computed || { display: 'block', visibility: 'visible', opacity: '1', position: 'fixed', pointerEvents: 'auto' },
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    addEventListener() {},
+    removeEventListener() {},
+    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+  };
+  mockWindow.parent = mockWindow;
+  globalThis.window = mockWindow;
+  globalThis.document = mockDocument;
+
+  try {
+    const scanner = await import('../modules/scanner.js');
+    const dockEngine = await import('../modules/dockEngine.js');
+
+    // 1. 可拖拽普通悬浮球在默认 auto 模式下必须保持零位移 mirror，绝不自动搬移进网格篡改坐标
+    const dragBall = makeMockEl('DIV', {
+      id: 'tm-script-ball',
+      attrs: { title: '打开脚本管理器' },
+      parentElement: bodyEl,
+    });
+    assert.equal(dockEngine.shouldUseNativeReparent(dragBall, 'div#tm-script-ball'), false, 'auto 模式默认应使用零位移镜像代理');
+
+    // 2. 含 <audio> 或音乐胶囊硬护栏：即便显式请求 reparent 也必须拦截并锁定镜像模式
+    const musicCapsule = makeMockEl('DIV', {
+      className: 'rd-island60',
+      textContent: '她说 林俊杰 词 0:51 5:20 歌词与强调色',
+      rect: { left: 95, top: 64, right: 295, bottom: 108, width: 200, height: 44 },
+      parentElement: bodyEl,
+    });
+    const audioChild = makeMockEl('AUDIO');
+    // 无文字 SVG 播放三角键（排在第一个 button）+ 歌词切换键
+    const svgPlayBtn = makeMockEl('BUTTON', {
+      rect: { left: 185, top: 72, right: 213, bottom: 100, width: 28, height: 28 },
+    });
+    const lyricBtn = makeMockEl('BUTTON', {
+      textContent: '词',
+      rect: { left: 220, top: 72, right: 248, bottom: 100, width: 28, height: 28 },
+    });
+    musicCapsule.appendChild(audioChild);
+    musicCapsule.appendChild(svgPlayBtn);
+    musicCapsule.appendChild(lyricBtn);
+
+    const musicBlockIsland = dockEngine.getNativeReparentBlockReason(musicCapsule, 'div.rd-island60', '', true, 'music', 'reparent');
+    const musicBlockBall = dockEngine.getNativeReparentBlockReason(musicCapsule, 'div.rd-island60', '', false, null, 'reparent');
+    assert.ok(musicBlockIsland.includes('音乐/音频') && musicBlockBall.includes('音乐/音频'), '无论胶囊态还是暂停圆球态的音乐挂件均必须禁止直移');
+
+    // 3. 点击目标解析必须跳过内部无名播放键与「词」按钮，落回胶囊安全展开区，杜绝点开变放歌
+    const clickTarget = dockEngine.resolveClickTarget(musicCapsule);
+    assert.notEqual(clickTarget, svgPlayBtn, 'resolveClickTarget 严禁误点音乐胶囊内部的第一个播放小按钮');
+    assert.notEqual(clickTarget, lyricBtn, 'resolveClickTarget 严禁误点音乐胶囊内部的歌词小按钮');
+    assert.equal(clickTarget, musicCapsule, '无独立展开键的音乐胶囊应将事件派发至胶囊本体');
+
+    const safePt = dockEngine.pickSafeTriggerPoint(clickTarget, musicCapsule);
+    const hitPlay = safePt.cx >= 183 && safePt.cx <= 215 && safePt.cy >= 70 && safePt.cy <= 102;
+    const hitLyric = safePt.cx >= 218 && safePt.cx <= 250 && safePt.cy >= 70 && safePt.cy <= 102;
+    assert.equal(hitPlay || hitLyric, false, `点击坐标 (${safePt.cx}, ${safePt.cy}) 必须避开内部播放/歌词子按钮热区`);
+
+    // 4. parkEl 必须同步施加 inert 与 aria-hidden="true"，彻底阻断原位幽灵触控穿透与伴侣收纳仓互抢
+    dockEngine.parkEl(musicCapsule);
+    assert.equal(musicCapsule.inert, true, '停泊节点必须设置 el.inert = true 封死子按钮穿透点击');
+    assert.equal(musicCapsule.getAttribute('aria-hidden'), 'true', '停泊节点必须标记 aria-hidden="true" 供伴侣收纳仓自动避让');
+    assert.equal(musicCapsule.style.getPropertyValue('clip-path'), 'inset(100%)');
+
+    // 未经用户点击时，音乐胶囊歌词条变宽（如 220x135）绝不能自发解除停泊蹿出屏幕
+    musicCapsule._rect = { left: 85, top: 64, right: 305, bottom: 199, width: 220, height: 135 };
+    assert.equal(
+      dockEngine.shouldAutoUnparkExpandedItem({ autoPreset: 'music', isIsland: true, userTriggeredUntil: 0 }, musicCapsule, Date.now()),
+      false,
+      '未经用户点击的音乐歌词胶囊尺寸波动不得自动解除停泊'
+    );
+    // 用户刚在盒内点击触发后（userTriggeredUntil 有效期内），正常展开面板立即放行
+    assert.equal(
+      dockEngine.shouldAutoUnparkExpandedItem({ autoPreset: 'music', isIsland: true, userTriggeredUntil: Date.now() + 2000 }, musicCapsule, Date.now()),
+      true,
+      '用户主动点击触发期内应立即放行面板展开'
+    );
+
+    dockEngine.unparkEl(musicCapsule);
+    assert.equal(musicCapsule.inert, false, '解除停泊后必须还原 el.inert = false');
+    assert.equal(musicCapsule.getAttribute('aria-hidden'), null, '解除停泊后必须清除临时 aria-hidden');
+
+    // 5. 动态计数（「0 狸猫机」->「8 狸猫机」）与动态歌名秒表签名保持恒定，不因文字跳动掉出收纳盒
+    const limao0 = makeMockEl('DIV', { textContent: '0 狸猫机', parentElement: bodyEl });
+    const limao8 = makeMockEl('DIV', { textContent: '8 狸猫机', parentElement: bodyEl });
+    assert.equal(scanner.getElementSignature(limao0), scanner.getElementSignature(limao8), '未读数变化不应改变悬浮球签名');
+
+    const songA = makeMockEl('DIV', { textContent: '她说 林俊杰 词 0:51 5:20 歌词与强调色', parentElement: bodyEl });
+    songA.appendChild(makeMockEl('AUDIO'));
+    const songB = makeMockEl('DIV', { textContent: '晴天 周杰伦 词 2:15 4:29 歌词与强调色', parentElement: bodyEl });
+    songB.appendChild(makeMockEl('AUDIO'));
+    assert.equal(scanner.getElementSignature(songA), scanner.getElementSignature(songB), '歌曲与播放进度变化不应改变音乐悬浮球签名');
+
+    // 6. SillyTavern 伴侣 (st-mate) 双向兼容握手：禁区隔离、合成点击 data-stm-clicking 豁免、同侧边缘错位避让与工作台/纯享阅读联动让位
+    const stmCapsule = makeMockEl('DIV', {
+      id: 'stm-float-capsule',
+      className: 'stm-float-capsule is-right',
+      rect: { left: 352, top: 340, right: 384, bottom: 452, width: 32, height: 112 },
+    });
+    assert.equal(scanner.isHardForbiddenZone(stmCapsule), true, '必须跳过 st-mate 伴侣收纳球防止互相吞噬');
+
+    // 已被伴侣收纳仓托管隐藏的挂件（data-stm-clutter-hidden="1"）应被识别为已托管，不抢夺也不误报缺失
+    const stmTuckedWidget = makeMockEl('DIV', {
+      id: 'third-party-tucked-by-stmate',
+      dataset: { stmClutterHidden: '1' },
+      attrs: { 'data-stm-clutter-hidden': '1' },
+    });
+    mockDocument.getElementById = (id) => (id === 'third-party-tucked-by-stmate' ? stmTuckedWidget : (id === 'stm-float-capsule' ? stmCapsule : null));
+    assert.equal(
+      scanner.isSavedBallCoveredByDocked('div#third-party-tucked-by-stmate', { elementId: 'third-party-tucked-by-stmate' }),
+      true,
+      '已由伴侣收纳仓托管的节点应主动礼让且不误报丢失'
+    );
+
+    // unlockPointerForDispatch 期间必须临时打上 data-stm-clicking="1"，避免伴侣全局 pointerdown 误捕为拖拽重隐
+    dockEngine.parkEl(dragBall);
+    dockEngine.unlockPointerForDispatch(dragBall);
+    assert.equal(dragBall.dataset.stmClicking, '1', '派发点击期间应自动挂上伴侣豁免标记 data-stm-clicking="1"');
+    assert.equal(dragBall.inert, false, '派发点击期间必须临时解除 inert');
+    dockEngine.unparkEl(dragBall);
+
+    // 验证 ui.js 同侧边缘与伴侣 112px 高悬浮胶囊重叠时自动上下避让 + data-rm-tool-menu 防误吸标记 + 纯享阅读/工作台联动让位
+    const ui = await import('../modules/ui.js');
+    mockDocument.querySelectorAll = (sel) => (String(sel).includes('#stm-float-capsule') ? [stmCapsule] : []);
+    const dodgedTop = ui.dodgeOverlappingNativeControls(366, 360, 24, 38, 56, 780);
+    const stillOverlapsStm = Math.min(dodgedTop + 38, 452) - Math.max(dodgedTop, 340) > 0;
+    assert.equal(stillOverlapsStm, false, `同侧悬浮球 (${dodgedTop}..${dodgedTop + 38}) 必须自动避让伴侣胶囊 (340..452)`);
+
+    ui.buildUI();
+    assert.equal(ui. healStMateClutterResidueOnSelf !== undefined, true);
+    const stateMod = await import('../modules/state.js');
+    assert.equal(stateMod.dom.rootEl.getAttribute('data-rm-tool-menu'), 'st-glass-dock', '根容器必须声明 data-rm-tool-menu 防止被伴侣列为野生挂件或拖动误吸');
+    assert.equal(stateMod.dom.orbEl.getAttribute('data-rm-tool-menu'), 'st-glass-dock', '主悬浮球必须声明 data-rm-tool-menu');
+
+    // 模拟伴侣开启顶部工作台（如「连接站子」API 抽屉）与沉浸纯享阅读模式
+    bodyEl.classList.add('stm-dock-open');
+    ui.syncOrbNativeModalYield();
+    assert.equal(stateMod.dom.orbEl.getAttribute('data-modal-yield'), 'true', '伴侣展开顶部工作台时悬浮球应自动半透让位点击');
+    bodyEl.classList.remove('stm-dock-open');
+
+    bodyEl.classList.add('stm-pure-reading');
+    ui.syncOrbNativeModalYield();
+    assert.equal(stateMod.dom.orbEl.getAttribute('data-stm-reading-hide'), 'true', '伴侣开启纯享阅读模式时悬浮球应同步隐身');
+    bodyEl.classList.remove('stm-pure-reading');
+    ui.syncOrbNativeModalYield();
+    assert.equal(stateMod.dom.orbEl.getAttribute('data-stm-reading-hide'), null, '退出纯享阅读后悬浮球应立即恢复显示');
+    ui.clearIdleHide();
+  } finally {
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+  }
+});
+
 let passed = 0;
 for (const t of tests) {
   try {

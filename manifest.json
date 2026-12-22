@@ -5,12 +5,28 @@
   "optional": [],
   "js": "st_floating_dock.js",
   "author": "anian66",
-  "version": "3.0.8",
+  "version": "3.0.10",
   "homePage": "https://github.com/anian66/glass-storage-box",
   "auto_update": true,
   "scriptUrl": "st_floating_dock.js",
-  "sha256": "43f18bf591b3cc2d221605bea3a8ea26516f75f62066bef5fab1d1692a972c84",
+  "sha256": "979be1052efa2a9fa0eecb262fe71c9acb46d546d25de614afc456e0bd7611f7",
   "changelog": [
+    {
+      "version": "3.0.10",
+      "date": "2026-12-22",
+      "items": [
+        "新增：深度兼容 SillyTavern 伴侣 (st-mate)，接入原生防误吸与合成点击豁免协议，双向分管悬浮球与底栏翻楼且支持移出自由流转。",
+        "修复：同侧边缘自动与伴侣悬浮胶囊错位避让不叠球，并联动伴侣顶部工作台、收纳仓弹窗及纯享阅读模式自动让位放行点击。"
+      ]
+    },
+    {
+      "version": "3.0.9",
+      "date": "2026-12-22",
+      "items": [
+        "修复：悬浮球默认采用零位移镜像停泊并启用面板与停泊节点 inert 触控隔离，根治悬浮球坐标篡改乱飞与后台穿透误触自动放歌。",
+        "修复：音乐胶囊点击避开播放/切歌/歌词子键、防进度动画熔断脱管，稳定动态计数指纹并兼容伴侣收纳仓共存防抢球。"
+      ]
+    },
     {
       "version": "3.0.8",
       "date": "2026-12-22",
